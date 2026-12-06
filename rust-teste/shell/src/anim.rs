@@ -157,11 +157,23 @@ pub fn cc_in(ms: f64) -> Panel {
         done: ms >= 260.0,
     }
 }
-/// fechando: fade linear de ~220 ms, encolhendo para ~88 %
+/// fechando: fade de ~220 ms na curva do sistema (era linear), encolhendo para ~88 %; Reduzir movimento: fade de 150 ms
 pub fn cc_out(ms: f64) -> Panel {
-    let d = if reduce_motion() { 270.0 } else { 220.0 };
+    let d = if reduce_motion() { 150.0 } else { 220.0 };
     let u = (ms / d).min(1.0) as f32;
-    Panel { fade: 1.0 - u, scale: if reduce_motion() { 1.0 } else { 1.0 - 0.12 * ease_in_out(u) }, done: ms >= d }
+    Panel { fade: 1.0 - ease(u), scale: if reduce_motion() { 1.0 } else { 1.0 - 0.12 * ease_in_out(u) }, done: ms >= d }
+}
+/// a saída partindo de onde a entrada estava (fechar no meio da abertura não pula para opaco antes de sumir)
+pub fn de_onde_estava(saida: Panel, de: Panel) -> Panel {
+    Panel { fade: saida.fade * de.fade, scale: saida.scale * de.scale, done: saida.done }
+}
+/// abrir e fechar da Central do Tahoe, contínuo quando fecha durante a abertura
+pub fn painel_cc(aberto: bool, aberto_em: f64, fechado_em: f64, agora: f64) -> Panel {
+    if aberto {
+        return cc_in(agora - aberto_em);
+    }
+    let de = if fechado_em > aberto_em { cc_in(fechado_em - aberto_em) } else { Panel::default() };
+    de_onde_estava(cc_out(agora - fechado_em), de)
 }
 /// quanto tempo a mola leva para assentar (|1 - x| < 0,1%)
 pub fn spring_duration(response: f32, damping: f32) -> f32 {

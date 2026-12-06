@@ -5,8 +5,9 @@
 #![allow(dead_code)]
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use comum::ctxmenu::{self, Item as MItem};
 use comum::windows::core::*;
@@ -168,7 +169,13 @@ fn with_st<R>(f: impl FnOnce(&mut State) -> R) -> R {
 }
 fn snapshot() -> State {
     with_st(|s| {
-        let c = s.clone();
+        // a capa (centenas de KB) só vai junto quando é nova: era copiada a cada quadro da animação
+        let art = std::mem::take(&mut s.art);
+        let mut c = s.clone();
+        if s.art_new {
+            c.art = art.clone();
+        }
+        s.art = art;
         s.art_new = false;
         c
     })
@@ -281,6 +288,12 @@ struct C {
     pressed_r: RectF,
     press_idx: i32,
     down_pt: Ponto,
+    /// abrir e fechar no compositor: o conteúdo é desenhado uma vez só
+    comp: bool,
+    quadros: u32,
+    /// as peças que o vidro já tem (igual e vidro_ok: não refaz)
+    vidro: Vec<backdrop::Piece>,
+    vidro_ok: bool,
     /// modo foto: onde a Central estaria (px de tela)
     foto: Option<(f32, f32)>,
 }
@@ -330,6 +343,10 @@ fn c() -> &'static mut C {
         pressed_r: rf(0.0, 0.0, 0.0, 0.0),
         press_idx: -1,
         down_pt: pt(0.0, 0.0),
+        comp: false,
+        quadros: 0,
+        vidro: Vec::new(),
+        vidro_ok: false,
         foto: None,
     })
 }
@@ -858,44 +875,82 @@ static BRIGHT_WANT: AtomicU32 = AtomicU32::new(u32::MAX);
 static BRIGHT_BUSY: AtomicBool = AtomicBool::new(false);
 static BRIGHT_WMI: AtomicBool = AtomicBool::new(false);
 static BRILHO_TEM: AtomicI32 = AtomicI32::new(-1);
+/// quando (GetTickCount64) o usuário mexeu no brilho pela última vez
+static BRIGHT_MEXIDO: AtomicU64 = AtomicU64::new(0);
+/// o brilho lido em segundo plano. Se o usuário mexeu no controle depois do começo da leitura, ela já é velha: chegava no
+/// meio do arrasto e o botão voltava para o lugar antigo
+fn brilho_lido(b: f32, inicio: u64) {
+    if BRIGHT_MEXIDO.load(Ordering::SeqCst) < inicio || with_st(|s| s.bright < 0.0) {
+        with_st(|s| s.bright = b);
+    }
+}
+/// grava os valores pedidos, sempre o mais novo, com `passo` ms no mínimo entre dois; sai depois de 400 ms sem pedido
+fn bright_fila(passo: u64, mut grava: impl FnMut(f32)) {
+    let mut ultimo = Instant::now();
+    loop {
+        let b = BRIGHT_WANT.swap(u32::MAX, Ordering::SeqCst);
+        if b == u32::MAX {
+            if ultimo.elapsed().as_millis() > 400 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        ultimo = Instant::now();
+        grava(f32::from_bits(b));
+        std::thread::sleep(Duration::from_millis(passo).saturating_sub(ultimo.elapsed()));
+        ultimo = Instant::now();
+    }
+}
 fn bright_pedir(v: f32) {
     if shell::foto() {
         return;
     }
-    BRIGHT_WANT.store(v.to_bits(), Ordering::Relaxed);
-    if BRIGHT_BUSY.swap(true, Ordering::Relaxed) {
+    BRIGHT_MEXIDO.store(unsafe { GetTickCount64() }, Ordering::SeqCst);
+    BRIGHT_WANT.store(v.to_bits(), Ordering::SeqCst);
+    if BRIGHT_BUSY.swap(true, Ordering::SeqCst) {
         return;
     }
     std::thread::spawn(|| unsafe {
         let ci = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let mut sv: Option<IWbemServices> = None;
         loop {
-            let b = BRIGHT_WANT.swap(u32::MAX, Ordering::Relaxed);
-            if b == u32::MAX {
+            if BRIGHT_WMI.load(Ordering::Relaxed) {
+                let sv = wmi_abre();
+                bright_fila(50, |v| {
+                    if let Some(s) = &sv {
+                        wmi_brilho_grava(s, v);
+                    }
+                });
+            } else {
+                // os limites do monitor são lidos uma vez por arrasto: cada conversa com ele leva ~60 ms, e ler antes de
+                // cada gravação dobrava a espera
+                let mut lim = None;
+                with_monitor(|h| {
+                    bright_fila(100, |v| {
+                        if lim.is_none() {
+                            let (mut mn, mut cur, mut mx) = (0u32, 0u32, 100u32);
+                            if GetMonitorBrightness(h, &mut mn, &mut cur, &mut mx) != 0 && mx > mn {
+                                lim = Some((mn, mx));
+                            }
+                        }
+                        if let Some((mn, mx)) = lim {
+                            SetMonitorBrightness(h, mn + (v * (mx - mn) as f32).round() as u32);
+                        }
+                    });
+                });
+                if lim.is_none() {
+                    BRIGHT_WANT.store(u32::MAX, Ordering::SeqCst); // o monitor não respondeu
+                }
+            }
+            BRIGHT_BUSY.store(false, Ordering::SeqCst);
+            // um pedido que chegou bem na saída: sem esta volta, o último valor do arrasto se perdia
+            if BRIGHT_WANT.load(Ordering::SeqCst) == u32::MAX || BRIGHT_BUSY.swap(true, Ordering::SeqCst) {
                 break;
             }
-            let v = f32::from_bits(b);
-            if BRIGHT_WMI.load(Ordering::Relaxed) {
-                if sv.is_none() {
-                    sv = wmi_abre();
-                }
-                if let Some(s) = &sv {
-                    wmi_brilho_grava(s, v);
-                }
-                continue;
-            }
-            with_monitor(|h| {
-                let (mut mn, mut cur, mut mx) = (0u32, 0u32, 100u32);
-                if GetMonitorBrightness(h, &mut mn, &mut cur, &mut mx) != 0 {
-                    SetMonitorBrightness(h, mn + (v * (mx - mn) as f32).round() as u32);
-                }
-            });
         }
-        drop(sv);
         if ci.is_ok() {
             CoUninitialize();
         }
-        BRIGHT_BUSY.store(false, Ordering::Relaxed);
     });
 }
 fn read_fast_agora() {
@@ -1436,16 +1491,31 @@ fn motion() -> anim::Panel {
     }
     let now = anim::now();
     if tahoe() {
-        if c().open {
-            anim::cc_in(now - c().open_at)
-        } else {
-            anim::cc_out(now - c().close_at)
-        }
+        anim::painel_cc(c().open, c().open_at, c().close_at, now)
     } else if c().open {
         anim::panel_in(now - c().open_at)
     } else {
         anim::panel_out(now - c().close_at)
     }
+}
+/// abrir ou fechar entregue ao compositor de uma vez. Antes a Central inteira era redesenhada a cada quadro só para
+/// aparecer e sumir: numa tela de 240 Hz são 4 ms por quadro, e a animação engasgava
+fn anima_compositor(fechar: bool) {
+    const PASSO: f64 = 8.0;
+    let cs = c();
+    let (mut es, mut op) = (Vec::new(), Vec::new());
+    for i in 0..100 {
+        let t = i as f64 * PASSO;
+        let mo = if fechar { anim::painel_cc(false, cs.open_at, cs.close_at, cs.close_at + t) } else { anim::cc_in(t) };
+        es.push(mo.scale);
+        op.push(mo.fade);
+        if mo.done {
+            break;
+        }
+    }
+    let cx = panel_w() * sc() * 0.80;
+    ui::gpu_motion_anim(&cs.s, cx, 0.0, &es, &op, PASSO as f32);
+    backdrop::fade_anim(cs.back, cx, 0.0, &es, &op, PASSO as f32);
 }
 fn push_opacity(dc: &ID2D1DeviceContext, op: f32, clip: Option<RectF>) {
     let lp = D2D1_LAYER_PARAMETERS1 { contentBounds: clip.unwrap_or(rf(-1e7, -1e7, 1e7, 1e7)), geometricMask: std::mem::ManuallyDrop::new(None), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: mat::ident(), opacity: op, opacityBrush: std::mem::ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS1_NONE };
@@ -1692,6 +1762,7 @@ fn place() {
     if cs.wnd.0.is_null() {
         return;
     }
+    cs.vidro_ok = false;
     let k = sc();
     let (wpx, hpx) = ((panel_w() * k).round() as i32, (panel_h() * k).round() as i32);
     unsafe {
@@ -2069,25 +2140,37 @@ fn paint_tahoe() {
     let Some(dc) = ui::gpu_begin(&mut cs.s, wpx, hpx, k) else { return };
     let mo = motion();
     let mut pieces: Vec<backdrop::Piece> = Vec::new();
+    let real = backdrop::real();
+    let comp = cs.comp && real;
+    let fade = if comp { 1.0 } else { mo.fade };
     unsafe {
-        paint_tahoe_on(&dc, k, w_, mo.fade, &mut pieces);
+        paint_tahoe_on(&dc, k, w_, fade, &mut pieces);
     }
     ui::gpu_end(&mut cs.s);
     if cs.foto.is_some() {
         return;
     }
-    let real = backdrop::real();
-    tglass_end(mo.fade, !real);
-    veil_opacity(mo.fade);
+    tglass_end(fade, !real);
     let (cx, cy) = (wpx as f32 * 0.80, 0.0);
-    ui::gpu_scale(&cs.s, mo.scale, cx, cy);
+    if !comp {
+        veil_opacity(mo.fade);
+        ui::gpu_scale(&cs.s, mo.scale, cx, cy);
+    }
     if cs.glass {
         if real {
-            backdrop::set_pieces(cs.back, wpx as f32, hpx as f32, &pieces, tahoe_tint(), 4.5);
+            // com o ponteiro andando ou um controle arrastado as peças são as mesmas: o vidro não precisa ser refeito
+            let iguais = cs.vidro.len() == pieces.len() && cs.vidro.iter().zip(&pieces).all(|(a, b)| a.r == b.r && a.radius == b.radius);
+            if !comp || !cs.vidro_ok || !iguais {
+                backdrop::set_pieces(cs.back, wpx as f32, hpx as f32, &pieces, tahoe_tint(), 4.5);
+                cs.vidro = pieces;
+                cs.vidro_ok = true;
+            }
         } else {
             backdrop::set(cs.back, 0.0, 0.0, 0.0, colors().tint);
         }
-        backdrop::fade(cs.back, mo.fade, mo.scale, cx, cy);
+        if !comp {
+            backdrop::fade(cs.back, mo.fade, mo.scale, cx, cy);
+        }
     }
 }
 /// vidro "clear" da Central do macOS 26, medido na tela (seções 52 e 60): 31 % de um cinza 0,29 por cima do desfoque
@@ -3121,6 +3204,9 @@ fn close() {
     }
     cs.closing = true;
     cs.close_at = anim::now();
+    if cs.comp && backdrop::real() {
+        anima_compositor(true);
+    }
     ui::frame_clock(cs.wnd, WM_CC_FRAME, true);
 }
 fn set_volume(v: f32) {
@@ -3419,10 +3505,21 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
         }
         WM_CC_FRAME => {
             let mut knobs = step_knobs();
+            let parado = cs.drag.is_none() && cs.press.x < 0.0 && press_grow() < 0.001 && cs.detail.is_none() && !cs.editing;
             let now = anim::now();
             knobs |= cs.luz.passo(cs.hover.x, cs.hover.y, ((now - cs.luz_at) / 1000.0) as f32);
             cs.luz_at = now;
-            paint();
+            if cs.comp && backdrop::real() && !motion().done && (cs.closing || (parado && !knobs)) {
+                // o compositor está animando. Só os primeiros quadros refazem o vidro, que pode ter saído antes da captura
+                // do fundo ficar pronta
+                if !cs.closing && cs.quadros < 4 {
+                    cs.quadros += 1;
+                    let k = sc();
+                    backdrop::set_pieces(cs.back, (t_w() * k).round(), (panel_h() * k).round(), &cs.vidro, tahoe_tint(), 4.5);
+                }
+            } else {
+                paint();
+            }
             if cs.closing && motion().done {
                 hide_now();
                 ui::frame_clock(h, WM_CC_FRAME, false);
@@ -3451,6 +3548,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
                 }
                 read_fast();
                 read_media();
+                cs.vidro_ok = false;
                 paint();
             }
             return LRESULT(0);
@@ -3712,8 +3810,8 @@ pub fn ilha_atualiza(w: isize, msg: u32) {
         if with_st(|s| s.radio.contains(&-2)) {
             load_radios(cw);
         }
-        let b = ler_brilho();
-        with_st(|s| s.bright = b);
+        let inicio = GetTickCount64();
+        brilho_lido(ler_brilho(), inicio);
         let _ = PostMessageW(HWND(w as *mut c_void), msg, WPARAM(0), LPARAM(0));
         if ci.is_ok() {
             CoUninitialize();
@@ -3759,8 +3857,8 @@ pub fn toggle() {
     // brilho: lido numa thread (DDC/CI demora); o painel abre já e o controle aparece quando chegar
     let w = cs.wnd.0 as isize;
     std::thread::spawn(move || {
-        let b = ler_brilho();
-        with_st(|s| s.bright = b);
+        let inicio = unsafe { GetTickCount64() };
+        brilho_lido(ler_brilho(), inicio);
         unsafe {
             let _ = PostMessageW(HWND(w as *mut c_void), WM_CC_UPDATE, WPARAM(0), LPARAM(0));
         }
@@ -3778,13 +3876,29 @@ pub fn toggle() {
     menubar::sound_changed(false);
     cs.closing = false;
     cs.open_at = anim::now();
+    cs.quadros = 0;
+    cs.comp = tahoe() && cs.glass && backdrop::real() && shell::setting("central_veu", "0") != "1";
+    if cs.comp {
+        backdrop::fade(cs.back, 0.0, 1.0, 0.0, 0.0);
+    }
     place();
     paint();
+    if cs.comp {
+        ui::gpu_motion(&cs.s, 1.0, 0.0, 0.0, 0.0);
+    } else {
+        let mo = motion();
+        ui::gpu_motion(&cs.s, mo.scale, cs.s.w as f32 * 0.80, 0.0, 1.0); // tira a opacidade que o compositor deixou
+    }
     unsafe {
         let _ = ShowWindow(cs.wnd, SW_SHOW);
         let _ = SetForegroundWindow(cs.wnd);
         let _ = SetFocus(cs.wnd);
         SetTimer(cs.wnd, T_POLL, 1000, None);
+    }
+    if cs.comp && cs.open {
+        // o tempo conta daqui: o primeiro desenho e a ativação da janela comiam o começo da animação
+        cs.open_at = anim::now();
+        anima_compositor(false);
     }
     ui::frame_clock(cs.wnd, WM_CC_FRAME, true);
 }
@@ -3860,6 +3974,20 @@ pub fn bluetooth_batteries() -> Vec<BtDevice> {
 #[cfg(test)]
 mod testes {
     use super::*;
+    /// arrastando: poucos valores vão para o monitor, e o último sempre chega
+    #[test]
+    fn fila_do_brilho() {
+        let t = std::thread::spawn(|| {
+            for i in 1..=100 {
+                BRIGHT_WANT.store((i as f32 / 100.0).to_bits(), Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(3));
+            }
+        });
+        let mut v = Vec::new();
+        bright_fila(100, |x| v.push(x));
+        t.join().unwrap();
+        assert!(v.len() <= 20 && v.last() == Some(&1.0), "{v:?}");
+    }
     /// sem .svg nem desenho próprio, o controle aparecia com o ícone do Windows
     #[test]
     fn todo_controle_tem_icone() {
