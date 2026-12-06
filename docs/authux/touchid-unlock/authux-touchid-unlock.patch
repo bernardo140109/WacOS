@@ -1,5 +1,5 @@
 diff --git a/dist-wacos/README.txt b/dist-wacos/README.txt
-index 7d144e9..64bfb5e 100644
+index 7d144e9..8acf3d1 100644
 --- a/dist-wacos/README.txt
 +++ b/dist-wacos/README.txt
 @@ -22,6 +22,14 @@ Language
@@ -10,7 +10,7 @@ index 7d144e9..64bfb5e 100644
 +  The icons and texts of the screen use Apple's SF Pro fonts, which are not part of this package. The lock screen
 +  can't see fonts installed for one user only, so instalar.ps1 copies the 5 it needs to
 +  C:\Windows\Web\Screen\macOS\fontes. It looks in your user fonts, in C:\Windows\Fonts and in the "fontes" folder of
-+  the WacOS package. Without them the screen still works, with the Windows font and without those icons.
++  the WacOS package. Without them the screen uses the Windows font and similar Windows icons.
 +  To add them later: run the WacOS installer, accept the SF Pro download, then run instalar.ps1 again.
 +  desinstalar.ps1 removes the copies.
 +
@@ -31,7 +31,7 @@ index a51464c..ae580fa 100644
  Remove-Item "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\AuthUX" -Recurse -Force -ErrorAction SilentlyContinue
  L 'AuthUX removed. (C:\AuthUX-backup keeps the logs and the original .reg backups.)' 'Green'
 diff --git a/dist-wacos/instalar.ps1 b/dist-wacos/instalar.ps1
-index ae77d09..91f14ca 100644
+index ae77d09..5f1e6d7 100644
 --- a/dist-wacos/instalar.ps1
 +++ b/dist-wacos/instalar.ps1
 @@ -122,6 +122,34 @@ try {
@@ -49,7 +49,7 @@ index ae77d09..91f14ca 100644
 +        } catch { L "  Touch ID symbol not copied ($($_.Exception.Message)): the screen uses its own drawing" 'Yellow' }
 +    }
 +    # fontes SF da tela de bloqueio (macfontes.h): o LogonUI roda como SYSTEM e nao ve as instaladas so no usuario, e
-+    # os icones viravam quadrados brancos. Opcional: sem elas a tela usa a fonte do Windows e nao desenha os icones
++    # os icones viravam quadrados brancos. Opcional: sem elas a tela usa as fontes e os icones do Windows
 +    try {
 +        $fontes = "$env:SystemRoot\Web\Screen\macOS\fontes"
 +        New-Item -ItemType Directory -Force $fontes | Out-Null
@@ -64,7 +64,7 @@ index ae77d09..91f14ca 100644
 +            if (Test-Path $para) { $n++ }
 +        }
 +        L "  SF fonts for the lock screen: $n of 5"
-+        if ($n -lt 5) { L '  Some SF fonts were not found: lock screen icons may be missing. See "Fonts" in README.txt.' 'Yellow' }
++        if ($n -lt 5) { L '  Some SF fonts were not found: the lock screen may use Windows fonts and icons. See "Fonts" in README.txt.' 'Yellow' }
 +    } catch { L "  SF fonts not copied ($($_.Exception.Message)): the screen uses the Windows font" 'Yellow' }
      # instalação nova: zera o contador de quedas e o interruptor da volta automática
      Remove-Item "$dados\falhas", "$dados\desligado", "$dados\caiu-para-windows", "$dados\pedido-padrao", "$dados\restaurado-em" -Force -ErrorAction SilentlyContinue
@@ -1044,7 +1044,7 @@ index 9e3ca66..79f1abb 100644
  	HRESULT SetContextUIThread(
  		IInspectable* autoLogonManager, LC::IUserSettingManager* userSettingManager,
 diff --git a/shell/auth/authux/consolelogon/lib/maccomp.cpp b/shell/auth/authux/consolelogon/lib/maccomp.cpp
-index 1bb0ae8..10c170a 100644
+index 1bb0ae8..c596263 100644
 --- a/shell/auth/authux/consolelogon/lib/maccomp.cpp
 +++ b/shell/auth/authux/consolelogon/lib/maccomp.cpp
 @@ -5,9 +5,13 @@
@@ -1103,8 +1103,8 @@ index 1bb0ae8..10c170a 100644
  
  	com_ptr<IDWriteTextLayout> Layout(const wchar_t* s, const wchar_t* fam, float size, DWRITE_FONT_WEIGHT wt, float boxW)
  	{
-+		if (MacEhSimbolo(s) && !MacSimbolosOk())
-+			return nullptr;  // sem a SF o símbolo vira um quadrado branco: melhor não desenhar
++		if (!MacTrocaSimbolo(s, fam))
++			return nullptr;
  		com_ptr<IDWriteTextFormat> tf;
 -		if (FAILED(g.dw->CreateTextFormat(fam, nullptr, wt, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, MacIdiomaLocale(), tf.put())))
 +		if (FAILED(g.dw->CreateTextFormat(fam, MacFontes(), wt, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, MacIdiomaLocale(), tf.put())))
@@ -1121,12 +1121,14 @@ index 1bb0ae8..10c170a 100644
  					{
  						UINT32 idx = 0;
  						BOOL exists = FALSE;
-@@ -317,10 +341,136 @@ namespace
+@@ -317,10 +341,138 @@ namespace
  			if (dots == 0 || g.busy)
  				return;  // seta só com algo digitado (e não enquanto confere: lá fica o girador)
  			// arrow.right.circle (SF Symbols, de dentro da SF Pro)
 -			Text(dc, L"\xDBC0\xDC7C", L"SF Pro", rad * 1.25f, DWRITE_FONT_WEIGHT_REGULAR, w - rad, my, 0.62f, rad * 4);
 +			Text(dc, L"\xDBC0\xDC7C", MAC_SIMBOLOS, rad * 1.25f, DWRITE_FONT_WEIGHT_REGULAR, w - rad, my, 0.62f, rad * 4);
++			if (!MacSimbolosOk() && MacFonteReserva())  // ícones do Windows: a seta dentro do círculo
++				Text(dc, L"\xE72A", MacFonteReserva(), rad * 0.62f, DWRITE_FONT_WEIGHT_REGULAR, w - rad, my, 0.62f, rad * 4);
  		});
  	}
  
@@ -1259,7 +1261,7 @@ index 1bb0ae8..10c170a 100644
  	void RedrawStatic()
  	{
  		float d = g.d;
-@@ -352,9 +502,10 @@ namespace
+@@ -352,9 +504,10 @@ namespace
  				Text(dc, MacTxt(MT_EsqueciPin), L"SF Pro Text", 11 * d, DWRITE_FONT_WEIGHT_SEMI_BOLD, 200 * d, 14 * d, 0.8f, 400 * d);
  		});
  		Draw(g.hintS, [&](ID2D1DeviceContext* dc) {
@@ -1271,7 +1273,7 @@ index 1bb0ae8..10c170a 100644
  	}
  
  	// posições (relativas ao bloco, cuja origem é o canto da pílula final)
-@@ -362,13 +513,23 @@ namespace
+@@ -362,13 +515,23 @@ namespace
  	{
  		float d = g.d;
  		float pw = (float)(g.pillRc.right - g.pillRc.left), ph = (float)(g.pillRc.bottom - g.pillRc.top);
@@ -1297,7 +1299,7 @@ index 1bb0ae8..10c170a 100644
  		g.link.Offset({ pw / 2 - 200 * d, ph + 16 * d - 14 * d, 0 });  // "esqueci o PIN" embaixo da pílula
  		g.pill.Offset({ 0, 0, 0 });
  		g.pill.Size({ pw, ph });
-@@ -376,6 +537,7 @@ namespace
+@@ -376,6 +539,7 @@ namespace
  }
  
  void MacCompBusy(bool busy);
@@ -1305,7 +1307,7 @@ index 1bb0ae8..10c170a 100644
  
  // ---------------------------------------------------------------- API para o resto do AuthUX
  bool MacCompInit(HWND host)
-@@ -429,6 +591,10 @@ bool MacCompInit(HWND host)
+@@ -429,6 +593,10 @@ bool MacCompInit(HWND host)
  			g.limpo = Sprite(g.limpoS, W, H);
  			g.limpo.Opacity(0.f);
  			g.root.Children().InsertAbove(g.limpo, g.top);
@@ -1316,7 +1318,7 @@ index 1bb0ae8..10c170a 100644
  		}
  		g.root.Children().InsertAtTop(g.block);
  		g.black = g.compositor.CreateSpriteVisual();
-@@ -537,18 +703,25 @@ static void Rescale()
+@@ -537,18 +705,25 @@ static void Rescale()
  	remake(g.hint, g.hintS, 400 * d, 28 * d);
  	remake(g.pill, g.pillS, 155 * d, 26 * d);
  	remake(g.link, g.linkS, 400 * d, 28 * d);
@@ -1342,7 +1344,7 @@ index 1bb0ae8..10c170a 100644
  		return;
  	}
  	float before = g.d;
-@@ -574,6 +747,7 @@ void MacCompLayout(RECT pillClient, bool visible)
+@@ -574,6 +749,7 @@ void MacCompLayout(RECT pillClient, bool visible)
  			bool MacCompBlocoEntra();  // logo depois de a tela abrir: entra com fade (definida mais abaixo)
  			MacCompBlocoEntra();
  		}
@@ -1350,7 +1352,7 @@ index 1bb0ae8..10c170a 100644
  	}
  }
  
-@@ -590,7 +764,8 @@ void MacCompDots(int n)
+@@ -590,7 +766,8 @@ void MacCompDots(int n)
  // ---- animações por quadro (a área segura do logon não roda as animações do compositor)
  namespace
  {
@@ -1360,7 +1362,7 @@ index 1bb0ae8..10c170a 100644
  	struct Tween { bool on; Prop prop; float from, to; DWORD start, dur; int ease; };
  	Tween g_tw[16] = {};
  	UINT_PTR g_twTimer = 0;
-@@ -603,6 +778,8 @@ namespace
+@@ -603,6 +780,8 @@ namespace
  		{
  		case 1: return 1 - powf(1 - u, 4);                          // sai rápido e assenta (ease-out quart)
  		case 2: return u < 0.5f ? 4 * u * u * u : 1 - powf(-2 * u + 2, 3) / 2;  // in-out cúbico
@@ -1369,7 +1371,7 @@ index 1bb0ae8..10c170a 100644
  		default: return u;
  		}
  	}
-@@ -611,7 +788,7 @@ namespace
+@@ -611,7 +790,7 @@ namespace
  	{
  		switch (p)
  		{
@@ -1378,7 +1380,7 @@ index 1bb0ae8..10c170a 100644
  		case AvatarScale: g.avatar.Scale({ v, v, 1 }); break;
  		case HintOpacity: g.hint.Opacity(v); break;
  		case PillOpacity: g.pill.Opacity(v); break;
-@@ -621,6 +798,14 @@ namespace
+@@ -621,6 +800,14 @@ namespace
  		case BlackOpacity: g.black.Opacity(v); break;
  		case BlockOpacity: g.block.Opacity(v); break;
  		case LimpoOpacity: if (g.limpo) g.limpo.Opacity(v); break;
@@ -1393,20 +1395,20 @@ index 1bb0ae8..10c170a 100644
  		}
  	}
  
-@@ -651,10 +836,21 @@ namespace
+@@ -651,10 +838,21 @@ namespace
  		return (DWORD)(c.QuadPart * 1000 / f.QuadPart);
  	}
  	DWORD g_quadroAnt = 0, g_maiorPasso = 0, g_quadros = 0;
 +	int g_subidaMarco = 0;  // quartos da subida já anotados no log (mostra até onde ela foi antes de o Windows fechar)
-+
+ 
+-	VOID CALLBACK TweenTick(HWND, UINT, UINT_PTR, DWORD)
 +	// A subida move a tela inteira: no passo do SetTimer (~64 quadros por segundo) ela anda aos trancos num monitor de
 +	// 120/240 Hz. Durante a subida, uma thread espera cada quadro do DWM (DwmFlush) e avisa esta por mensagem. Se
 +	// algo falhar, o timer de sempre continua movendo tudo.
 +	std::atomic<bool> g_vbOn{ false }, g_vbPendente{ false };
 +	HWND g_vbJanela = nullptr;
 +	DWORD g_vbUltimo = 0, g_vbQuadros = 0;
- 
--	VOID CALLBACK TweenTick(HWND, UINT, UINT_PTR, DWORD)
++
 +	VOID CALLBACK TweenTick(HWND, UINT, UINT_PTR idTimer, DWORD)
  	{
  		DWORD now = AgoraMs();
@@ -1416,7 +1418,7 @@ index 1bb0ae8..10c170a 100644
  		if (g_quadroAnt && now - g_quadroAnt > g_maiorPasso)
  			g_maiorPasso = now - g_quadroAnt;
  		g_quadroAnt = now;
-@@ -676,9 +872,17 @@ namespace
+@@ -676,9 +874,17 @@ namespace
  				SetProp(t.prop, u >= 1 ? 0.f : ShakeAt(u) * t.to);
  			else
  				SetProp(t.prop, t.from + (t.to - t.from) * Ease(t.ease, u));
@@ -1434,7 +1436,7 @@ index 1bb0ae8..10c170a 100644
  				if (t.prop == BlackOpacity && t.to == 0.f)
  					Log(L"fade de entrada: %lu quadros em %lu ms, maior intervalo %lu ms", g_quadros, t.dur, g_maiorPasso);
  			}
-@@ -693,6 +897,62 @@ namespace
+@@ -693,6 +899,62 @@ namespace
  		}
  	}
  
@@ -1497,7 +1499,7 @@ index 1bb0ae8..10c170a 100644
  	void Animate(Prop p, float from, float to, int delayMs, int durMs, int ease)
  	{
  		for (auto& t : g_tw)
-@@ -714,10 +974,18 @@ namespace
+@@ -714,10 +976,18 @@ namespace
  		}
  	}
  
@@ -1518,7 +1520,7 @@ index 1bb0ae8..10c170a 100644
  	}
  }
  
-@@ -727,12 +995,15 @@ void MacCompReveal(bool reveal)
+@@ -727,12 +997,15 @@ void MacCompReveal(bool reveal)
  {
  	if (!g.ok || reveal == g.revealed)
  		return;
@@ -1535,7 +1537,7 @@ index 1bb0ae8..10c170a 100644
  	if (!reveal)
  	{
  		MacCompBusy(false);
-@@ -762,12 +1033,128 @@ void MacCompShake()
+@@ -762,12 +1035,128 @@ void MacCompShake()
  {
  	if (!g.ok || !g.visible)
  		return;
@@ -1664,7 +1666,7 @@ index 1bb0ae8..10c170a 100644
  // girador da Apple: 12 raios, o mais forte gira um passo a cada 83 ms (uma volta por segundo)
  namespace
  {
-@@ -901,11 +1288,14 @@ void MacCompBar(int mask, RECT options)
+@@ -901,11 +1290,14 @@ void MacCompBar(int mask, RECT options)
  	if (!g.bar)
  	{
  		g.bar = g.compositor.CreateSpriteVisual();
@@ -1680,7 +1682,7 @@ index 1bb0ae8..10c170a 100644
  		return;
  	}
  	float d = g.d, box = 32 * d;
-@@ -948,10 +1338,12 @@ void MacCompBar(int mask, RECT options)
+@@ -948,10 +1340,12 @@ void MacCompBar(int mask, RECT options)
  	g.bar.Offset({ cx - box / 2, cy - box / 2, 0 });
  	Draw(g.barS, [&](ID2D1DeviceContext* dc) {
  		// person.2 (SF Symbols, de dentro da SF Pro), no tamanho dos ícones ao lado
@@ -1695,7 +1697,7 @@ index 1bb0ae8..10c170a 100644
  	Log(L"trocar usuário no canto: %d,%d (ícones do Windows em %d..%d)", (int)cx, (int)cy, (int)options.left, (int)options.right);
  }
  
-@@ -1160,7 +1552,7 @@ namespace
+@@ -1160,7 +1554,7 @@ namespace
  	com_ptr<IDWriteTextLayout> SecLabel(const wchar_t* s, float size, float boxW)
  	{
  		com_ptr<IDWriteTextFormat> tf;
@@ -1704,7 +1706,7 @@ index 1bb0ae8..10c170a 100644
  			return nullptr;
  		tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
  		tf->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-@@ -1209,7 +1601,7 @@ namespace
+@@ -1209,7 +1603,7 @@ namespace
  			{
  				br->SetColor(D2D1::ColorF(0.62f, 0.62f, 0.66f, 1));
  				dc->FillEllipse(D2D1::Ellipse({ k.cx, k.avY }, k.avR, k.avR), br.get());
@@ -1713,7 +1715,7 @@ index 1bb0ae8..10c170a 100644
  			}
  			if (!sec.name.empty())
  				Text(dc, sec.name.c_str(), L"SF Pro Text", 15 * d, DWRITE_FONT_WEIGHT_BOLD, k.cx, k.nameY, 1.f, 600 * d);
-@@ -1227,7 +1619,7 @@ namespace
+@@ -1227,7 +1621,7 @@ namespace
  				dc->FillEllipse(D2D1::Ellipse({ x, k.rowY }, k.r, k.r), br.get());
  				br->SetColor(D2D1::ColorF(1, 1, 1, hot ? 0.45f : 0.20f));
  				dc->DrawEllipse(D2D1::Ellipse({ x, k.rowY }, k.r - 0.5f, k.r - 0.5f), br.get(), 1.f);
@@ -1722,7 +1724,7 @@ index 1bb0ae8..10c170a 100644
  				if (auto l = SecLabel(g.menuItems[i].c_str(), 12 * d, k.step - 10 * d))
  				{
  					br->SetColor(D2D1::ColorF(0, 0, 0, 0.25f));
-@@ -1345,7 +1737,7 @@ namespace
+@@ -1345,7 +1739,7 @@ namespace
  	com_ptr<IDWriteTextLayout> WrapLayout(const wchar_t* s, float size, DWRITE_FONT_WEIGHT wt, float boxW)
  	{
  		com_ptr<IDWriteTextFormat> tf;
@@ -1731,7 +1733,7 @@ index 1bb0ae8..10c170a 100644
  			return nullptr;
  		tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
  		tf->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-@@ -1389,7 +1781,7 @@ void MacCompAlert(const wchar_t* title, const wchar_t* msg, const wchar_t* cance
+@@ -1389,7 +1783,7 @@ void MacCompAlert(const wchar_t* title, const wchar_t* msg, const wchar_t* cance
  		br->SetColor(D2D1::ColorF(1, 1, 1, 0.16f));
  		dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(sh + 0.5f, sh + 0.5f, sh + W - 0.5f, sh + H - 0.5f), r - 0.5f, r - 0.5f), br.get(), 1.f);
  		// exclamationmark.triangle.fill em amarelo do Mac
@@ -1740,7 +1742,7 @@ index 1bb0ae8..10c170a 100644
  		{
  			DWRITE_TEXT_METRICS m{};
  			li->GetMetrics(&m);
-@@ -1651,20 +2043,134 @@ void MacCompLimpo(const BYTE* pbgra, int w, int h)
+@@ -1651,20 +2045,134 @@ void MacCompLimpo(const BYTE* pbgra, int w, int h)
  		dc->CreateBitmap(D2D1::SizeU(w, h), pbgra, w * 4,
  			D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)), bmp.put());
  		if (bmp)
@@ -1882,7 +1884,7 @@ index 1bb0ae8..10c170a 100644
  }
  
  // camada com relógio, data e ícones (fundo transparente, pré-multiplicado) por cima do vídeo
-@@ -1751,8 +2257,8 @@ void MacCompOcupado()
+@@ -1751,8 +2259,8 @@ void MacCompOcupado()
  bool MacCompEntrando()
  {
  	for (auto& t : g_tw)
@@ -1893,7 +1895,7 @@ index 1bb0ae8..10c170a 100644
  	return false;
  }
  
-@@ -1811,6 +2317,7 @@ void MacCompFadeBlack(bool on)
+@@ -1811,6 +2319,7 @@ void MacCompFadeBlack(bool on)
  		Animate(BlackOpacity, g.black.Opacity(), 1.f, 0, 700, 2);
  		return;
  	}
@@ -1903,10 +1905,10 @@ index 1bb0ae8..10c170a 100644
  		MacCompOcupado();  // tela entrando: o Windows costuma refazer a lista logo em seguida, espera assentar
 diff --git a/shell/auth/authux/consolelogon/lib/macfontes.h b/shell/auth/authux/consolelogon/lib/macfontes.h
 new file mode 100644
-index 0000000..959b737
+index 0000000..f2fb0ae
 --- /dev/null
 +++ b/shell/auth/authux/consolelogon/lib/macfontes.h
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,154 @@
 +﻿#pragma once
 +// estilo Mac: as fontes SF da tela de bloqueio. O LogonUI roda como SYSTEM e não vê as fontes instaladas só no
 +// usuário (%LOCALAPPDATA%\Microsoft\Windows\Fonts, que é como o WacOS instala as SF): o texto caía na Segoe UI e
@@ -1988,7 +1990,7 @@ index 0000000..959b737
 +	return c;
 +}
 +
-+// a família existe na coleção usada para desenhar? Sem a SF, um SF Symbol vira quadrado: melhor não desenhar
++// a família existe na coleção usada para desenhar? Sem a SF, um SF Symbol vira quadrado (ver MacTrocaSimbolo)
 +inline bool MacTemFamilia(const wchar_t* familia)
 +{
 +	IDWriteFontCollection* c = MacFontes();
@@ -2023,8 +2025,46 @@ index 0000000..959b737
 +	static bool ok = MacTemFamilia(MAC_SIMBOLOS);
 +	return ok;
 +}
++
++// a fonte de ícones do próprio Windows, para o PC sem nenhuma SF (issue #18): todos os usuários a veem, o SYSTEM
++// também. As duas usam os mesmos códigos. nullptr = nem ela existe
++inline const wchar_t* MacFonteReserva()
++{
++	static const wchar_t* f = MacTemFamilia(L"Segoe Fluent Icons") ? L"Segoe Fluent Icons"
++		: MacTemFamilia(L"Segoe MDL2 Assets") ? L"Segoe MDL2 Assets" : nullptr;
++	return f;
++}
++
++// antes de desenhar: um SF Symbol sem a SF à mão vira o ícone parecido do Windows. false = não há com que desenhar
++// (melhor nada do que um quadrado branco). O que não é símbolo passa como está
++inline bool MacTrocaSimbolo(const wchar_t*& s, const wchar_t*& familia)
++{
++	if (!MacEhSimbolo(s) || MacSimbolosOk())
++		return true;
++	static const struct { const wchar_t* sf; const wchar_t* win; } troca[] = {
++		{ L"\xDBC0\xDC7C", L"\xEA3A" },  // arrow.right.circle: só o círculo (a seta é desenhada por cima, maccomp.cpp)
++		{ L"\xDBC0\xDE6B", L"\xE716" },  // person.2
++		{ L"\xDBC0\xDE6C", L"\xE716" },  // person.2.fill
++		{ L"\xDBC0\xDE6A", L"\xEA8C" },  // person.fill
++		{ L"\xDBC0\xDDF3", L"\xE765" },  // keyboard
++		{ L"\xDBC0\xDDFF", L"\xE814" },  // exclamationmark.triangle.fill
++		{ L"\xDBC0\xDFA1", L"\xE72E" },  // lock.fill
++		{ L"\xDBC3\xDEF5", L"\xF3B1" },  // encerrar sessão
++		{ L"\xDBC1\xDFD6", L"\xE8D7" },  // chave
++		{ L"\xDBC1\xDC8A", L"\xE711" },  // forçar encerrar
++	};
++	if (MacFonteReserva())
++		for (auto& t : troca)
++			if (wcscmp(s, t.sf) == 0)
++			{
++				s = t.win;
++				familia = MacFonteReserva();
++				return true;
++			}
++	return false;
++}
 diff --git a/shell/auth/authux/consolelogon/lib/macfundo.h b/shell/auth/authux/consolelogon/lib/macfundo.h
-index 0e1a9c1..524f559 100644
+index 0e1a9c1..d308391 100644
 --- a/shell/auth/authux/consolelogon/lib/macfundo.h
 +++ b/shell/auth/authux/consolelogon/lib/macfundo.h
 @@ -9,6 +9,7 @@
@@ -2039,8 +2079,8 @@ index 0e1a9c1..524f559 100644
  
  static IDWriteTextLayout* MacLayout(IDWriteFactory* dw, const wchar_t* s, const wchar_t* family, float size, DWRITE_FONT_WEIGHT weight, float boxW)
  {
-+	if (MacEhSimbolo(s) && !MacSimbolosOk())
-+		return nullptr;  // sem a SF o símbolo vira um quadrado branco: melhor não desenhar
++	if (!MacTrocaSimbolo(s, family))
++		return nullptr;
  	IDWriteTextFormat* tf = nullptr;
 -	if (FAILED(dw->CreateTextFormat(family, nullptr, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, MacIdiomaLocale(), &tf)))
 +	if (FAILED(dw->CreateTextFormat(family, MacFontes(), weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, MacIdiomaLocale(), &tf)))
