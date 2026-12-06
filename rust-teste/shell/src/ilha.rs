@@ -950,9 +950,38 @@ fn media_thread() {
             });
         }
         post(WM_IL_MEDIA, 0, 0);
+        crate::widgets::musica_mudou();
     }
 }
-fn media_start() {
+/// o que está tocando, para o widget da mesa
+#[derive(Default)]
+pub struct Tocando {
+    pub has: bool,
+    pub playing: bool,
+    pub title: String,
+    pub artist: String,
+    pub aumid: String,
+    pub art: Vec<u8>,
+    pub aw: u32,
+    pub ah: u32,
+    pub art_gen: u32,
+}
+/// atualiza `t`; true se algo que aparece mudou (a posição da faixa não conta). A capa só é copiada quando é outra
+pub fn tocando(t: &mut Tocando) -> bool {
+    with_m(|m| {
+        let d = &m.md;
+        if t.has == d.has && t.playing == d.playing && t.art_gen == d.art_gen && t.title == d.title && t.artist == d.artist && t.aumid == d.aumid {
+            return false;
+        }
+        if t.art_gen != d.art_gen {
+            (t.art, t.aw, t.ah, t.art_gen) = (d.art.clone(), d.aw, d.ah, d.art_gen);
+        }
+        (t.has, t.playing) = (d.has, d.playing);
+        (t.title, t.artist, t.aumid) = (d.title.clone(), d.artist.clone(), d.aumid.clone());
+        true
+    })
+}
+pub fn media_start() {
     if shell::foto() || M_THREAD.swap(true, Ordering::Relaxed) {
         return;
     }
@@ -965,7 +994,8 @@ fn media_start() {
         media_thread();
     });
 }
-fn media_cmd(c: i32, v: f64) {
+/// 1 tocar/pausar, 2 próxima, 3 anterior, 4 aleatório, outro: ir para o segundo `v`
+pub fn media_cmd(c: i32, v: f64) {
     with_m(|m| {
         m.cmds.push((c, v));
         m.wake = true;
@@ -6725,20 +6755,24 @@ fn inside(r: &RectF, p: Ponto) -> bool {
 fn hit_at(p: Ponto) -> Option<Hit> {
     s().hits.iter().rev().find(|h| inside(&h.r, p)).copied()
 }
-/// traz o app que está tocando
-fn activate(aumid: &str) {
+/// traz para a frente o app da sessão de mídia; false: não há janela dele nem como abrir
+pub fn activate(aumid: &str) -> bool {
     if aumid.is_empty() {
-        return;
+        return false;
     }
     let al = aumid.to_lowercase();
     if let Some(a) = apps::list().iter_mut().find(|a| !a.wins.is_empty() && (a.id.to_lowercase() == format!("aumid:{al}") || (al.len() > 4 && a.id.rsplit('\\').next().unwrap_or("").to_lowercase() == al))) {
         apps::activate(a);
-        return;
+        return true;
+    }
+    if !aumid.contains('!') {
+        return false;
     }
     let t = format!("shell:AppsFolder\\{aumid}");
-    if aumid.contains('!') && !apps::activate_packaged(&t, "") {
+    if !apps::activate_packaged(&t, "") {
         shell::abrir(Some("open"), &t, "", "", SW_SHOWNORMAL);
     }
+    true
 }
 /// aberta só por passar o ponteiro (sem clique dentro): fecha quando o ponteiro sai, como antes (issue #565, 02/12/2026:
 /// com o Chat sem fechar por saída, a ilha aberta de passagem ficava aberta)

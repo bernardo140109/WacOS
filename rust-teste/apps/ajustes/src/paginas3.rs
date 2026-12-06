@@ -162,6 +162,7 @@ pub fn personalizar_mesa() -> Page {
         flag("Relógio Mundial", "widget.mundial.on", "1", ""),
         flag("Nascer do Sol", "widget.sol.on", "1", ""),
         flag("Relógio Digital", "widget.digital.on", "0", ""), // novo: desligado por padrão
+        flag("Tocando Agora", "widget.musica.on", "0", ""),
     ], "Widgets na Mesa", ""));
     p.groups.push(plain(buttons(vec![("Restaurar o Padrão", f0(|| {
         for k in ["mesa_icone_tamanho", "mesa_espaco", "mesa_texto"] {

@@ -1111,7 +1111,7 @@ unsafe fn text(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, s: &str, r: R
     br.SetColor(&cl);
     dc.DrawText(&w(s), tf, &r, br, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
 }
-unsafe fn sym(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, name: &str, fb: u16, r: RectF, cl: Cor) {
+pub(crate) unsafe fn sym(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, name: &str, fb: u16, r: RectF, cl: Cor) {
     br.SetColor(&cl);
     // Bluetooth e Calculadora: desenhados aqui com a altura e o peso dos símbolos SF (issue #8)
     if name == "proprio.bluetooth" || name == "proprio.calculadora" {
@@ -2935,15 +2935,7 @@ fn run_extra(id: &str) {
         "spotlight" => spotlight::toggle(),
         "lupa" => open("magnify.exe"),
         "teclado" => open("osk.exe"),
-        "alarme" | "cronometro" | "temporizador" => {
-            // o Relógio do WacOS, na aba do controle (issue #99)
-            let exe = format!("{dir}\\{}", nomes::EXE_CLOCK);
-            if std::path::Path::new(&exe).exists() {
-                shell::abrir(Some("open"), &exe, id, "", SW_SHOWNORMAL);
-            } else {
-                open("ms-clock:"); // instalação antiga, sem o Relógio
-            }
-        }
+        "alarme" | "cronometro" | "temporizador" => shell::abrir_relogio(id), // na aba do controle (issue #99)
         "luznoturna" => open("ms-settings:nightlight"),
         "hdr" => {
             if !alterna_hdr() {

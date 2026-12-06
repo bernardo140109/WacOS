@@ -340,7 +340,11 @@ pub fn hora12() -> bool {
 }
 /// "14:05" ou "2:05 PM"; segundos: com os segundos; ampm: false tira o AM/PM
 pub fn hora(st: &SYSTEMTIME, segundos: bool, ampm: bool) -> String {
-    if !hora12() {
+    hora_em(st, segundos, ampm, hora12())
+}
+/// a mesma hora com o formato escolhido por quem chama (h12), sem olhar o da barra de menus
+pub fn hora_em(st: &SYSTEMTIME, segundos: bool, ampm: bool, h12: bool) -> String {
+    if !h12 {
         return if segundos { format!("{:02}:{:02}:{:02}", st.wHour, st.wMinute, st.wSecond) } else { format!("{:02}:{:02}", st.wHour, st.wMinute) };
     }
     let h = match st.wHour % 12 {
@@ -420,6 +424,16 @@ pub fn abrir(verb: Option<&str>, file: &str, args: &str, dir: &str, show: SHOW_W
 }
 pub fn abrir_simples(file: &str, args: &str) {
     abrir(Some("open"), file, args, "", SW_SHOWNORMAL);
+}
+/// o Relógio do WacOS na aba pedida ("" = Relógio Mundial, alarme, cronometro, temporizador; issue #99). O "ms-clock:" só
+/// vale numa instalação antiga, sem ele: num PC sem o Relógio do Windows aparecia uma mensagem de erro
+pub fn abrir_relogio(aba: &str) {
+    let exe = exe_nosso(comum::nomes::EXE_CLOCK);
+    if std::path::Path::new(&exe).exists() {
+        abrir(Some("open"), &exe, aba, &dir(), SW_SHOWNORMAL);
+    } else {
+        abrir(Some("open"), "ms-clock:", "", "", SW_SHOWNORMAL);
+    }
 }
 fn exe_nosso(nome: &str) -> String {
     format!("{}\\{nome}", dir())

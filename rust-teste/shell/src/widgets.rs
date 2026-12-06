@@ -8,7 +8,7 @@
 //! Modo foto: --painel=widgets (lê o tempo.json, não busca nada nem grava).
 #![allow(dead_code)]
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Mutex;
 
 use comum::windows::core::*;
@@ -18,6 +18,8 @@ use comum::windows::Win32::Graphics::Direct2D::*;
 use comum::windows::Win32::Graphics::DirectWrite::*;
 use comum::windows::Win32::Graphics::Dwm::*;
 use comum::windows::Win32::Graphics::Gdi::*;
+use comum::windows::Foundation::Numerics::Matrix3x2;
+use comum::windows::Win32::System::Registry::{RegGetValueW, HKEY_CLASSES_ROOT, RRF_RT_REG_SZ};
 use comum::windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
 use comum::windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use comum::windows::Win32::System::Time::*;
@@ -26,7 +28,7 @@ use comum::windows::Win32::UI::Input::KeyboardAndMouse::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
 
-use crate::{anim, apps, backdrop, liquid, log, mesa, shell, ui};
+use crate::{anim, apps, backdrop, central, ilha, liquid, log, mesa, shell, ui};
 
 const SMALL: f32 = 170.0;
 const MEDIUM: f32 = 356.0;
@@ -37,6 +39,7 @@ const MARGIN: f32 = 16.0;
 const WM_WX_READY: u32 = WM_APP + 60;
 const WM_WG_FRAME: u32 = WM_APP + 61;
 const WM_WG_DESK: u32 = WM_APP + 62;
+const WM_WG_MUSIC: u32 = WM_APP + 63;
 const PI: f32 = std::f32::consts::PI;
 const PITCH: f32 = SMALL + GAP;
 const SPRING_RESPONSE: f32 = 0.40;
@@ -59,6 +62,8 @@ enum Kind {
     Sun,
     /// relógio digital (pedido do Discord): a hora grande em números, com o dia embaixo
     Digital,
+    /// Tocando Agora: a capa, a música e os botões, como na Central de Controle
+    Music,
 }
 struct Widget {
     kind: Kind,
@@ -86,6 +91,17 @@ struct Move {
     to: POINT,
     t0: f64,
 }
+/// o widget puxado por um canto: qual canto e como ele estava ao começar
+#[derive(Clone, Copy)]
+struct Canto {
+    esq: bool,
+    topo: bool,
+    tam: char,
+    w: f32,
+    h: f32,
+    rc: i32,
+    row: i32,
+}
 #[derive(Default)]
 struct S {
     w: Vec<Widget>,
@@ -102,6 +118,8 @@ struct S {
     drag_start: POINT,
     win_start: POINT,
     dragging: bool,
+    /// arrastando por um canto: muda o tamanho em vez da casa
+    canto: Option<Canto>,
     moves: Vec<Move>,
     ghost_s: ui::Surface,
     gx: f64,
@@ -114,6 +132,9 @@ struct S {
     vidro_widgets: bool,
     last_work: RECT,
     last_place: String,
+    /// as opções dos relógios na última pintura (cidades e formato)
+    last_rel: String,
+    musica: ilha::Tocando,
     /// modo foto: escala e a área de trabalho imaginada
     foto_k: f32,
     foto_work: RECT,
@@ -490,6 +511,19 @@ unsafe fn txt(dc: &Dc, br: &Br, s_: &str, size: f32, wgt: DWRITE_FONT_WEIGHT, al
 fn width(s_: &str, size: f32, wgt: DWRITE_FONT_WEIGHT) -> f32 {
     cjk::format(ui::dw(), &ui::family(), wgt, DWRITE_FONT_STYLE_NORMAL, size, "pt-br").map(|tf| ui::text_width(&tf, s_)).unwrap_or(0.0)
 }
+/// o texto que cabe em `max`, com reticências no fim
+fn corta(s_: &str, size: f32, wgt: DWRITE_FONT_WEIGHT, max: f32) -> String {
+    if width(s_, size, wgt) <= max {
+        return s_.to_string();
+    }
+    let mut v: Vec<char> = s_.chars().take(80).collect();
+    loop {
+        let t = format!("{}…", v.iter().collect::<String>().trim_end());
+        if v.pop().is_none() || width(&t, size, wgt) <= max {
+            return t;
+        }
+    }
+}
 fn round_caps() -> Option<ID2D1StrokeStyle> {
     unsafe { ui::d2d().CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, dashCap: D2D1_CAP_STYLE_ROUND, ..Default::default() }, None).ok() }
 }
@@ -630,7 +664,7 @@ unsafe fn sky(dc: &Dc, w_: f32, h: f32, code: i32, day: bool) {
 }
 /// mostrador analógico (relógio e relógio mundial)
 #[allow(clippy::too_many_arguments)]
-unsafe fn face(dc: &Dc, br: &Br, st: Option<&ID2D1StrokeStyle>, cx: f32, cy: f32, r: f32, mut fc: Cor, mut ink: Cor, num_size: f32, ticks: bool, t: &SYSTEMTIME) {
+unsafe fn face(dc: &Dc, br: &Br, st: Option<&ID2D1StrokeStyle>, cx: f32, cy: f32, r: f32, mut fc: Cor, mut ink: Cor, num_size: f32, ticks: bool, t: &SYSTEMTIME, cidade: &str) {
     if s().vidro_widgets {
         fc = c(1.0, 1.0, 1.0, 0.14);
         ink = WHITE;
@@ -655,6 +689,12 @@ unsafe fn face(dc: &Dc, br: &Br, st: Option<&ID2D1StrokeStyle>, cx: f32, cy: f32
         let a = i as f32 * PI / 6.0;
         let (x, y) = (cx + a.sin() * nr, cy - a.cos() * nr);
         txt(dc, br, &i.to_string(), num_size, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, rf(x - num_size, y - num_size * 0.75, x + num_size, y + num_size * 0.75), ink, false);
+    }
+    if !cidade.is_empty() {
+        // a cidade escolhida, embaixo do centro (os ponteiros passam por cima)
+        let (sz, mut cl) = (r * 0.135, ink);
+        cl.a *= 0.6;
+        txt(dc, br, &corta(cidade, sz, DWRITE_FONT_WEIGHT_SEMI_BOLD, r * 1.0), sz, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, rf(cx - r * 0.6, cy + r * 0.28, cx + r * 0.6, cy + r * 0.48), cl, false);
     }
     let sec = t.wSecond as f32 + t.wMilliseconds as f32 / 1000.0;
     let mn = t.wMinute as f32 + sec / 60.0;
@@ -681,11 +721,55 @@ struct CityTz {
     name: String,
     tz: String,
 }
-fn cities() -> Vec<CityTz> {
-    // ajustes.txt: relogioCidades=Cupertino|Pacific Standard Time;Tóquio|Tokyo Standard Time;...
-    let s_ = shell::setting("relogioCidades", "Cupertino|Pacific Standard Time;Tóquio|Tokyo Standard Time;Sydney|AUS Eastern Standard Time;Paris|Romance Standard Time");
-    s_.split(';').filter_map(|it| it.split_once('|').map(|(n, t)| CityTz { name: n.into(), tz: t.into() })).take(4).collect()
+const CIDADES_PADRAO: &str = "Cupertino|Pacific Standard Time;Tóquio|Tokyo Standard Time;Sydney|AUS Eastern Standard Time;Paris|Romance Standard Time";
+/// "Nome|fuso;Nome|fuso": até 4; sem nenhuma, as do padrão
+fn le_cidades(s_: &str) -> Vec<CityTz> {
+    let v: Vec<CityTz> = s_.split(';').filter_map(|it| it.split_once('|').map(|(n, t)| CityTz { name: n.into(), tz: t.into() })).take(4).collect();
+    if v.is_empty() && s_ != CIDADES_PADRAO {
+        return le_cidades(CIDADES_PADRAO);
+    }
+    v
 }
+/// quem grava é o app Relógio, quando a lista de cidades dele muda
+fn cities() -> Vec<CityTz> {
+    le_cidades(&shell::setting("relogioCidades", CIDADES_PADRAO))
+}
+/// a hora do Relógio e do Relógio Digital e o nome da cidade escolhida no menu (widget.<id>.cidade=Nome|fuso); sem
+/// cidade, a hora do PC e o nome vazio
+fn hora_do_widget(id: &str) -> (SYSTEMTIME, String) {
+    let (utc, local) = unsafe { (GetSystemTime(), GetLocalTime()) };
+    let v = shell::setting(&format!("widget.{id}.cidade"), "");
+    match v.split_once('|').and_then(|(n, tz)| Some((n, time_in(tz, &utc)?))) {
+        Some((n, mut t)) => {
+            t.wMilliseconds = local.wMilliseconds;
+            (t, tr(n))
+        }
+        None => (local, String::new()),
+    }
+}
+/// o menu "Cidade": a hora do PC, as do Relógio Mundial e as da lista do app Relógio por região. Os ids seguem `vals`
+fn menu_cidade(id: &str, vals: &mut Vec<String>) -> ctxmenu::Item {
+    let atual = shell::setting(&format!("widget.{id}.cidade"), "");
+    let mut item = |nome: &str, v: String| {
+        let it = ctxmenu::Item { label: tr(nome), id: ID_CIDADE + vals.len() as i32, checked: v == atual, ..Default::default() };
+        vals.push(v);
+        it
+    };
+    let mut sub = vec![item("Hora do PC", String::new()), ctxmenu::Item::sep()];
+    for cz in cities() {
+        sub.push(item(&cz.name, format!("{}|{}", cz.name, cz.tz)));
+    }
+    sub.push(ctxmenu::Item::sep());
+    // as posições em cidades::CIDADES (a ordem dela não muda)
+    let regioes: [(&str, Vec<usize>); 4] = [("Américas", (0..4).chain(21..30).collect()), ("Europa", (4..13).collect()), ("Ásia e Oceania", (13..21).collect()), ("África", (30..33).collect())];
+    for (nome, ids) in regioes {
+        let itens = ids.iter().filter_map(|&k| cidades::CIDADES.get(k)).map(|(n, tz)| item(n, format!("{n}|{tz}"))).collect();
+        sub.push(ctxmenu::Item { label: tr(nome), sub: itens, ..Default::default() });
+    }
+    sub.push(item("UTC", "UTC|UTC".into()));
+    ctxmenu::Item { label: tr("Cidade"), sub, ..Default::default() }
+}
+const ID_CIDADE: i32 = 100;
 static TZ_CACHE: Mutex<Vec<(String, DYNAMIC_TIME_ZONE_INFORMATION)>> = Mutex::new(Vec::new());
 fn time_in(key: &str, utc: &SYSTEMTIME) -> Option<SYSTEMTIME> {
     let mut cache = TZ_CACHE.lock().unwrap();
@@ -731,7 +815,7 @@ unsafe fn world_one(dc: &Dc, br: &Br, st: Option<&ID2D1StrokeStyle>, cy_: &CityT
     } else {
         (if night { c(0.23, 0.23, 0.24, 1.0) } else { WHITE }, if night { WHITE } else { c(0.0, 0.0, 0.0, 1.0) })
     };
-    face(dc, br, st, cx, cy, r, fc, ink, r * 0.26, false, &t);
+    face(dc, br, st, cx, cy, r, fc, ink, r * 0.26, false, &t, "");
     let y = cy + r + 6.0;
     txt(dc, br, &tr(&cy_.name), 12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, rf(cx - colw / 2.0, y, cx + colw / 2.0, y + 18.0), WHITE, false);
     let diff = minutes(&t) - minutes(local);
@@ -846,32 +930,39 @@ unsafe fn paint_weather(dc: &Dc, br: &Br, w_: f32, h: f32, dark: bool) {
 // ---------------------------------------------------------------- relógio
 /// pequeno: o mostrador; grande: o mostrador maior; médio: o mostrador à esquerda e a hora e a data à direita
 unsafe fn paint_clock(dc: &Dc, br: &Br, st: Option<&ID2D1StrokeStyle>, w_: f32, h: f32, dark: bool) {
-    let t = GetLocalTime();
+    let (t, cidade) = hora_do_widget("relogio");
     let (fc, ink) = if dark { (c(0.07, 0.07, 0.08, 0.92), WHITE) } else { (WHITE, c(0.0, 0.0, 0.0, 1.0)) };
     if h > SMALL + 1.0 {
-        face(dc, br, st, w_ / 2.0, h / 2.0, 160.0, fc, ink, 40.0, true, &t);
+        face(dc, br, st, w_ / 2.0, h / 2.0, 160.0, fc, ink, 40.0, true, &t, &cidade);
         return;
     }
     if w_ < SMALL + 1.0 {
-        face(dc, br, st, w_ / 2.0, h / 2.0, 75.0, fc, ink, 20.0, true, &t);
+        face(dc, br, st, w_ / 2.0, h / 2.0, 75.0, fc, ink, 20.0, true, &t, &cidade);
         return;
     }
-    face(dc, br, st, h / 2.0, h / 2.0, 75.0, fc, ink, 20.0, true, &t);
+    face(dc, br, st, h / 2.0, h / 2.0, 75.0, fc, ink, 20.0, true, &t, &cidade);
     let (tx, sub) = if dark { (WHITE, c(1.0, 1.0, 1.0, 0.6)) } else { (c(0.0, 0.0, 0.0, 0.85), c(0.0, 0.0, 0.0, 0.5)) };
     txt(dc, br, &format!("{}:{:02}", t.wHour, t.wMinute), 44.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, rf(h + 4.0, 42.0, w_ - 12.0, 96.0), tx, true);
     txt(dc, br, &idioma::cap(&idioma::day_name(t.wDayOfWeek as i32, 0)), 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, rf(h + 6.0, 98.0, w_ - 12.0, 116.0), sub, false);
     txt(dc, br, &idioma::date(&t, 1), 13.0, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING, rf(h + 6.0, 116.0, w_ - 12.0, 134.0), sub, false);
 }
 // ---------------------------------------------------------------- relógio digital
-/// a hora em números grandes (formato da barra de menus: relogio_formato), o dia da semana e a data embaixo; no
+/// a hora em números grandes (formato da barra de menus, ou o do menu do widget: widget.digital.formato), o dia da semana e a data embaixo; no
 /// pequeno tudo centralizado, no médio a hora à esquerda e o dia à direita, no grande a hora bem maior
 unsafe fn paint_digital(dc: &Dc, br: &Br, w_: f32, h: f32, dark: bool) {
-    let t = GetLocalTime();
+    let (t, cidade) = hora_do_widget("digital");
     let (ink, sub) = if dark { (WHITE, c(1.0, 1.0, 1.0, 0.6)) } else { (c(0.0, 0.0, 0.0, 0.88), c(0.0, 0.0, 0.0, 0.5)) };
-    let hm = shell::hora(&t, false, false);
-    let ampm = if shell::hora12() { shell::hora(&t, false, true).trim_start_matches(&hm).trim().to_string() } else { String::new() };
+    let h12 = match shell::setting("widget.digital.formato", "").as_str() {
+        "12" => true,
+        "24" => false,
+        _ => shell::hora12(),
+    };
+    let hm = shell::hora_em(&t, false, false, h12);
+    let ampm = if h12 { shell::hora_em(&t, false, true, true).trim_start_matches(&hm).trim().to_string() } else { String::new() };
     let dia = idioma::cap(&idioma::day_name(t.wDayOfWeek as i32, 0));
     let data = idioma::date(&t, 1);
+    // com uma cidade escolhida: o nome dela na primeira linha e o dia na segunda
+    let (dia, data) = if cidade.is_empty() { (dia, data) } else { (corta(&cidade, if h > SMALL + 1.0 { 22.0 } else { 14.0 }, DWRITE_FONT_WEIGHT_SEMI_BOLD, w_ - 20.0), dia) };
     let center = DWRITE_TEXT_ALIGNMENT_CENTER;
     if h > SMALL + 1.0 {
         txt(dc, br, &hm, 120.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, center, rf(0.0, h / 2.0 - 100.0, w_, h / 2.0 + 40.0), ink, true);
@@ -896,6 +987,100 @@ unsafe fn paint_digital(dc: &Dc, br: &Br, w_: f32, h: f32, dark: bool) {
     }
     txt(dc, br, &dia, 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, center, rf(8.0, 114.0, w_ - 8.0, 132.0), sub, false);
     txt(dc, br, &data, 13.0, DWRITE_FONT_WEIGHT_MEDIUM, center, rf(8.0, 132.0, w_ - 8.0, 150.0), sub, false);
+}
+// ---------------------------------------------------------------- tocando agora
+/// os centros dos botões anterior, tocar/pausar e próxima, e a metade da largura de cada alvo
+fn botoes_musica(w_: f32, h: f32) -> ([D2D_POINT_2F; 3], f32) {
+    let (cx, cy, passo) = if h > SMALL + 1.0 {
+        (w_ / 2.0, 314.0, 74.0)
+    } else if w_ > SMALL + 1.0 {
+        (255.0, 116.0, 54.0)
+    } else {
+        (w_ / 2.0, 138.0, 46.0)
+    };
+    ([pt(cx - passo, cy), pt(cx, cy), pt(cx + passo, cy)], passo / 2.0)
+}
+/// o botão no ponto (DIPs do widget): 0 anterior, 1 tocar/pausar, 2 próxima
+fn botao_musica_em(w_: f32, h: f32, x: f32, y: f32) -> Option<usize> {
+    let (b, meia) = botoes_musica(w_, h);
+    b.iter().position(|p| (x - p.x).abs() <= meia && (y - p.y).abs() <= 24.0)
+}
+/// como o Tocando Agora da Central: pequeno com a capa em cima, médio com a capa à esquerda, grande com a capa grande
+unsafe fn paint_music(dc: &Dc, br: &Br, w_: f32, h: f32, dark: bool) {
+    let m = &s().musica;
+    let (ink, sub) = if dark { (WHITE, c(1.0, 1.0, 1.0, 0.6)) } else { (c(0.0, 0.0, 0.0, 0.88), c(0.0, 0.0, 0.0, 0.5)) };
+    let (grande, medio) = (h > SMALL + 1.0, w_ > SMALL + 1.0);
+    // a capa, o texto (esquerda, direita, topo), o tamanho do título e o dos símbolos
+    let (art, rad, tx, tsz, k) = if grande {
+        (rf(w_ / 2.0 - 102.0, 22.0, w_ / 2.0 + 102.0, 226.0), 14.0, (20.0, w_ - 20.0, 238.0), 18.0, 1.6)
+    } else if medio {
+        (rf(16.0, 16.0, 154.0, 154.0), 12.0, (170.0, w_ - 16.0, 36.0), 15.0, 1.25)
+    } else {
+        (rf(16.0, 14.0, 68.0, 66.0), 9.0, (16.0, w_ - 12.0, 74.0), 13.0, 1.0)
+    };
+    let capa = if m.has && !m.art.is_empty() { ui::bitmap(&dc.cast().unwrap(), m.aw, m.ah, &m.art) } else { None };
+    let lado = art.right - art.left;
+    match capa.and_then(|b| Some((dc.CreateBitmapBrush(&b, None, None).ok()?, b.GetSize()))) {
+        Some((bb, sz)) => {
+            // preenche o quadrado, com o excesso cortado dos dois lados
+            let z = (lado / sz.width).max(lado / sz.height);
+            bb.SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            bb.SetTransform(&Matrix3x2 { M11: z, M12: 0.0, M21: 0.0, M22: z, M31: art.left + (lado - sz.width * z) / 2.0, M32: art.top + (lado - sz.height * z) / 2.0 });
+            dc.FillRoundedRectangle(&rr(art, rad, rad), &bb);
+        }
+        None => {
+            br.SetColor(&c(ink.r, ink.g, ink.b, 0.12));
+            dc.FillRoundedRectangle(&rr(art, rad, rad), br);
+            let (cx, cy, q) = ((art.left + art.right) / 2.0, (art.top + art.bottom) / 2.0, lado * 0.2);
+            central::sym(dc, br, "music.note", 0xE8D6, rf(cx - q, cy - q, cx + q, cy + q), sub);
+        }
+    }
+    let al = if grande { DWRITE_TEXT_ALIGNMENT_CENTER } else { DWRITE_TEXT_ALIGNMENT_LEADING };
+    let (x0, x1, y) = tx;
+    let titulo = if m.has && !m.title.is_empty() { m.title.clone() } else { tr("Nada Tocando") };
+    txt(dc, br, &corta(&titulo, tsz, DWRITE_FONT_WEIGHT_SEMI_BOLD, x1 - x0), tsz, DWRITE_FONT_WEIGHT_SEMI_BOLD, al, rf(x0, y, x1, y + tsz + 7.0), ink, false);
+    if m.has {
+        let asz = tsz - 1.5;
+        txt(dc, br, &corta(&m.artist, asz, DWRITE_FONT_WEIGHT_MEDIUM, x1 - x0), asz, DWRITE_FONT_WEIGHT_MEDIUM, al, rf(x0, y + tsz + 5.0, x1, y + tsz * 2.0 + 10.0), sub, false);
+    }
+    let cor = if m.has { ink } else { sub };
+    // não há "backward.fill" no pacote: o "forward.fill" espelhado, como na Ilha
+    let simb = [("forward.fill", 0xE893, 10.0), if m.playing { ("pause.fill", 0xE769, 10.0) } else { ("play.fill", 0xE768, 10.0) }, ("forward.fill", 0xE893, 10.0)];
+    for (i, (p, (nome, fb, q))) in botoes_musica(w_, h).0.iter().zip(simb).enumerate() {
+        let q = q * k;
+        let mut old = Matrix3x2::default();
+        dc.GetTransform(&mut old);
+        if i == 0 {
+            dc.SetTransform(&mat::mul(&mat::scale(-1.0, 1.0, p.x, p.y), &old));
+        }
+        central::sym(dc, br, nome, fb, rf(p.x - q, p.y - q, p.x + q, p.y + q), cor);
+        dc.SetTransform(&old);
+    }
+}
+/// a thread de mídia da Ilha avisa: algo mudou no que está tocando
+static MUSICA_WND: AtomicIsize = AtomicIsize::new(0);
+pub fn musica_mudou() {
+    let h = MUSICA_WND.load(Ordering::Relaxed);
+    if h != 0 {
+        unsafe {
+            let _ = PostMessageW(HWND(h as *mut _), WM_WG_MUSIC, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+/// o app que está tocando vem para a frente; sem nenhum, o Spotify ou, sem ele, o Música do WacOS
+fn abre_musica() {
+    let m = &s().musica;
+    if m.has && (ilha::activate(&m.aumid) || !m.aumid.to_lowercase().contains("spotify")) {
+        return;
+    }
+    let mut cb = 0u32;
+    // a chave do comando, não só a do protocolo: a de um app removido pode sobrar (o ms-clock: ficou e dava erro)
+    let tem = unsafe { RegGetValueW(HKEY_CLASSES_ROOT, w!("spotify\\shell\\open\\command"), PCWSTR::null(), RRF_RT_REG_SZ, None, None, Some(&mut cb)) }.is_ok();
+    if tem {
+        shell::abrir(Some("open"), "spotify:", "", "", SW_SHOWNORMAL);
+    } else {
+        shell::abrir(Some("open"), &format!("{}\\{}", shell::dir(), comum::nomes::EXE_MUSIC), "", &shell::dir(), SW_SHOWNORMAL);
+    }
 }
 // ---------------------------------------------------------------- calendário
 unsafe fn paint_calendar(dc: &Dc, br: &Br, w_: f32, h: f32, dark: bool) {
@@ -1042,6 +1227,7 @@ unsafe fn draw_widget(dc: &Dc, kind: Kind, w_: f32, h: f32, glass: bool) -> (boo
         Kind::Weather => paint_weather(dc, &br, w_, h, dark),
         Kind::Clock => paint_clock(dc, &br, caps, w_, h, dark),
         Kind::Digital => paint_digital(dc, &br, w_, h, dark),
+        Kind::Music => paint_music(dc, &br, w_, h, dark),
         Kind::Calendar => paint_calendar(dc, &br, w_, h, dark),
         Kind::Sun => paint_sun(dc, &br, caps, w_, h, dark),
     }
@@ -1054,7 +1240,7 @@ unsafe fn draw_widget(dc: &Dc, kind: Kind, w_: f32, h: f32, glass: bool) -> (boo
     }
     let mut tint = if dark {
         c(0.10, 0.10, 0.11, 0.38)
-    } else if kind == Kind::Clock || kind == Kind::Digital {
+    } else if matches!(kind, Kind::Clock | Kind::Digital | Kind::Music) {
         c(0.96, 0.95, 1.0, 0.30)
     } else {
         c(1.0, 1.0, 1.0, 0.0)
@@ -1247,6 +1433,7 @@ fn default_cell(k: Kind) -> (i32, i32) {
         Kind::Calendar => (0, 1),
         Kind::Sun => (2, 1),
         Kind::Digital => (3, 1),
+        Kind::Music => (0, 2),
     }
 }
 fn move_win(i: usize, x: i32, y: i32) {
@@ -1340,12 +1527,19 @@ fn parse2(s_: &str) -> Option<(i32, i32)> {
     let (a, b) = s_.split_once(',')?;
     Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
 }
+fn largura(g: &Grid, colunas: i32) -> f32 {
+    if colunas == 2 {
+        SMALL + passo_x(g)
+    } else {
+        SMALL
+    }
+}
 fn position(i: usize, reset: bool, animate_: bool) {
     let st = s();
     let g = grid_now(st.w[i].wnd);
     // PR #291: um widget largo ocupa duas colunas reais, incluindo o espaço extra de passo_x; assim as bordas dele
     // continuam alinhadas às de dois widgets pequenos na mesma grade
-    st.w[i].w = if cols(&st.w[i]) == 2 { SMALL + passo_x(&g) } else { SMALL };
+    st.w[i].w = largura(&g, cols(&st.w[i]));
     let saved = if reset { String::new() } else { shell::setting(&format!("widget.{}", st.w[i].id), "") };
     st.w[i].rc = -1;
     let (mut rc, mut row) = if let Some(x) = saved.strip_prefix("g:").and_then(parse2) {
@@ -1365,7 +1559,12 @@ fn position(i: usize, reset: bool, animate_: bool) {
     if st.foto_k > 0.0 {
         return;
     }
-    let p = cell_px(&g, &st.w[i], rc, row);
+    encaixa(i, &g, animate_);
+}
+/// põe as janelas na casa e no tamanho do widget
+fn encaixa(i: usize, g: &Grid, animate_: bool) {
+    let st = s();
+    let p = cell_px(g, &st.w[i], st.w[i].rc, st.w[i].row);
     let (wpx, hpx) = ((st.w[i].w * g.sc).round() as i32, (st.w[i].h * g.sc).round() as i32);
     st.placing = true;
     let fl = SWP_NOZORDER | SWP_NOACTIVATE | if animate_ { SWP_NOMOVE } else { SET_WINDOW_POS_FLAGS(0) };
@@ -1386,12 +1585,20 @@ fn show(i: usize, on: bool) {
     }
     unsafe {
         if on {
+            if st.w[i].kind == Kind::Music {
+                MUSICA_WND.store(st.timer.0 as isize, Ordering::Relaxed);
+                ilha::media_start(); // a mesma thread da Ilha, mesmo com ela desligada
+                ilha::tocando(&mut st.musica);
+            }
             position(i, false, false);
             let _ = ShowWindow(st.w[i].back, SW_SHOWNOACTIVATE);
             let _ = ShowWindow(st.w[i].wnd, SW_SHOWNOACTIVATE);
             place_at_desktop(i);
             paint(i);
         } else {
+            if st.w[i].kind == Kind::Music {
+                MUSICA_WND.store(0, Ordering::Relaxed);
+            }
             let _ = ShowWindow(st.w[i].wnd, SW_HIDE);
             let _ = ShowWindow(st.w[i].back, SW_HIDE);
         }
@@ -1402,7 +1609,7 @@ fn tem_tamanho(k: Kind, t: char) -> bool {
     !(k == Kind::Sun && t == 'g')
 }
 fn tamanho_padrao(k: Kind) -> char {
-    if k == Kind::Weather || k == Kind::World {
+    if matches!(k, Kind::Weather | Kind::World | Kind::Music) {
         'm'
     } else {
         'p'
@@ -1425,6 +1632,67 @@ fn tamanho_de(w: &Widget) -> char {
         'p'
     }
 }
+/// colunas e linhas de um tamanho
+fn casas(t: char) -> (i32, i32) {
+    (if t == 'p' { 1 } else { 2 }, if t == 'g' { 2 } else { 1 })
+}
+/// o canto no ponto (DIPs do widget): (esquerda, topo)
+fn canto_em(w_: f32, h: f32, x: f32, y: f32) -> Option<(bool, bool)> {
+    const ALCA: f32 = 20.0;
+    let lado = |v: f32, max: f32| if v < ALCA { Some(true) } else if v > max - ALCA { Some(false) } else { None };
+    Some((lado(x, w_)?, lado(y, h)?))
+}
+/// o tamanho mais perto de w_ × h (DIPs); no empate fica o atual. `largo`: a largura do médio e do grande
+fn tamanho_perto(k: Kind, atual: char, w_: f32, h: f32, largo: f32) -> char {
+    let dist = |t: char| (w_ - if t == 'p' { SMALL } else { largo }).powi(2) + (h - if t == 'g' { LARGE } else { SMALL }).powi(2);
+    ['p', 'm', 'g'].into_iter().filter(|&t| tem_tamanho(k, t)).fold(atual, |m, t| if dist(t) < dist(m) - 1.0 { t } else { m })
+}
+/// a casa de um tamanho novo com o canto oposto ao puxado parado (pode cair fora da grade)
+fn casa_do_canto(c_: &Canto, t: char) -> (i32, i32) {
+    let ((c0, r0), (c1, r1)) = (casas(c_.tam), casas(t));
+    (if c_.esq { c_.rc } else { c_.rc + c0 - c1 }, if c_.topo { c_.row + r0 - r1 } else { c_.row })
+}
+/// o ponteiro do mouse está num canto do widget?
+fn canto_do_mouse(i: usize) -> Option<(bool, bool)> {
+    let wd = &s().w[i];
+    let mut p = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+        let _ = ScreenToClient(wd.wnd, &mut p);
+    }
+    let k = scale_of(wd.wnd);
+    canto_em(wd.w, wd.h, p.x as f32 / k, p.y as f32 / k)
+}
+/// puxado por um canto: passa pelos tamanhos do menu. Sem espaço ali, a casa livre mais perto; sem nenhuma, não muda
+fn puxa_canto(i: usize, c_: &Canto, dx: i32, dy: i32) {
+    let st = s();
+    let g = grid_now(st.w[i].wnd);
+    let (dx, dy) = (dx as f32 / g.sc, dy as f32 / g.sc);
+    let (w_, h) = (c_.w + if c_.esq { -dx } else { dx }, c_.h + if c_.topo { -dy } else { dy });
+    let antes = (tamanho_de(&st.w[i]), st.w[i].rc, st.w[i].row);
+    let t = tamanho_perto(st.w[i].kind, antes.0, w_, h, largura(&g, 2));
+    if t == antes.0 {
+        return;
+    }
+    let poe = |t: char| {
+        aplica_tamanho(i, t);
+        s().w[i].w = largura(&g, casas(t).0);
+    };
+    poe(t);
+    let (rc, row) = casa_do_canto(c_, t);
+    let (mut rc, mut row) = (rc.clamp(0, max_rc(&g, &st.w[i])), row.clamp(0, max_row(&g, &st.w[i])));
+    if overlaps(i, rc, row) {
+        (rc, row) = nearest(&g, i, cell_px(&g, &st.w[i], rc, row));
+    }
+    if overlaps(i, rc, row) {
+        poe(antes.0);
+        return;
+    }
+    st.w[i].rc = rc;
+    st.w[i].row = row;
+    encaixa(i, &g, false);
+    paint(i);
+}
 fn of(h: HWND) -> Option<usize> {
     s().w.iter().position(|w| w.wnd == h || w.back == h)
 }
@@ -1439,7 +1707,25 @@ fn click(i: usize) {
             }
             format!("https://www.google.com/search?q=tempo+{}", city()).replace(' ', "+")
         }
-        Kind::Clock | Kind::World | Kind::Digital => "ms-clock:".into(),
+        Kind::Clock | Kind::World | Kind::Digital => {
+            shell::abrir_relogio("");
+            return;
+        }
+        Kind::Music => {
+            // a mão soltou num dos botões, ou no resto do widget
+            let wd = &s().w[i];
+            let mut p = POINT::default();
+            unsafe {
+                let _ = GetCursorPos(&mut p);
+                let _ = ScreenToClient(wd.wnd, &mut p);
+            }
+            let k = scale_of(wd.wnd);
+            match botao_musica_em(wd.w, wd.h, p.x as f32 / k, p.y as f32 / k).filter(|_| s().musica.has) {
+                Some(b) => ilha::media_cmd([3, 1, 2][b], 0.0),
+                None => abre_musica(),
+            }
+            return;
+        }
         Kind::Calendar => {
             // o app Calendário do WacOS (o "outlookcal:" dá erro sem o Outlook; PR #262)
             let app = format!("{}\\{}", shell::dir(), comum::nomes::EXE_CALENDAR);
@@ -1452,15 +1738,29 @@ fn click(i: usize) {
     };
     shell::abrir(Some("open"), &target, "", "", SW_SHOWNORMAL);
 }
+/// Relógio Digital > Formato da Hora (widget.digital.formato); vazio: o da barra de menus
+const FORMATOS: [(&str, &str); 3] = [("Automático", ""), ("12 horas", "12"), ("24 horas", "24")];
 /// wd nulo: "Editar Widgets…" da mesa (só ligar/desligar e organizar)
 fn menu(wd: Option<usize>, p: POINT) {
     let st = s();
     let mut items: Vec<ctxmenu::Item> = st.w.iter().enumerate().map(|(i, w)| ctxmenu::Item { label: tr(w.name), id: 10 + i as i32, checked: w.on, ..Default::default() }).collect();
     items.push(ctxmenu::Item::sep());
+    let mut cidades_menu: Vec<String> = Vec::new();
     // Tempo e Nascer do Sol: o local é o "Meu Local" do app Tempo; daqui abre o Tempo já na busca
     if let Some(i) = wd {
         if st.w[i].kind == Kind::Weather || st.w[i].kind == Kind::Sun {
             items.push(ctxmenu::Item::new(tr("Editar Local…"), 3));
+        }
+        if st.w[i].kind == Kind::World {
+            items.push(ctxmenu::Item::new(tr("Editar Cidades…"), 4));
+        }
+        if matches!(st.w[i].kind, Kind::Clock | Kind::Digital) {
+            items.push(menu_cidade(st.w[i].id, &mut cidades_menu));
+        }
+        if st.w[i].kind == Kind::Digital {
+            let f = shell::setting("widget.digital.formato", "");
+            let sub = FORMATOS.iter().enumerate().map(|(k, (nome, v))| ctxmenu::Item { label: tr(nome), id: 40 + k as i32, checked: f == *v, ..Default::default() }).collect();
+            items.push(ctxmenu::Item { label: tr("Formato da Hora"), sub, ..Default::default() });
         }
         for (k, (nome, t)) in [("Pequeno", 'p'), ("Médio", 'm'), ("Grande", 'g')].iter().enumerate() {
             if !tem_tamanho(st.w[i].kind, *t) {
@@ -1491,6 +1791,14 @@ fn menu(wd: Option<usize>, p: POINT) {
     if id == 3 {
         let exe = format!("{}\\{}", shell::dir(), comum::nomes::EXE_WEATHER);
         shell::abrir(Some("open"), &exe, "--meu-local", &shell::dir(), SW_SHOWNORMAL);
+    } else if id == 4 {
+        shell::abrir_relogio("");
+    } else if let (Some(i), Some((_, v))) = (wd, FORMATOS.get((id - 40) as usize)) {
+        shell::set_setting("widget.digital.formato", v);
+        paint(i);
+    } else if let (Some(i), Some(v)) = (wd, cidades_menu.get((id - ID_CIDADE) as usize)) {
+        shell::set_setting(&format!("widget.{}.cidade", st.w[i].id), v);
+        paint(i);
     } else if (20..=22).contains(&id) && wd.is_some() {
         // outro tamanho: a mesma casa, ou a livre mais perto se não couber
         let i = wd.unwrap();
@@ -1548,6 +1856,13 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             DefWindowProcW(h, m, wp, lp)
         }
+        WM_SETCURSOR => {
+            if let Some((esq, topo)) = wd.and_then(canto_do_mouse) {
+                SetCursor(LoadCursorW(None, if esq == topo { IDC_SIZENWSE } else { IDC_SIZENESW }).unwrap_or_default());
+                return LRESULT(1);
+            }
+            DefWindowProcW(h, m, wp, lp)
+        }
         WM_LBUTTONDOWN => {
             if let Some(i) = wd {
                 st.drag = Some(i);
@@ -1556,6 +1871,8 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let _ = GetWindowRect(st.w[i].wnd, &mut r);
                 st.win_start = POINT { x: r.left, y: r.top };
                 st.dragging = false;
+                let wd = &st.w[i];
+                st.canto = canto_do_mouse(i).filter(|_| wd.rc >= 0).map(|(esq, topo)| Canto { esq, topo, tam: tamanho_de(wd), w: wd.w, h: wd.h, rc: wd.rc, row: wd.row });
                 SetCapture(h);
             }
             LRESULT(0)
@@ -1568,6 +1885,16 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     let (dx, dy) = (cp.x - st.drag_start.x, cp.y - st.drag_start.y);
                     // só vira arrastar depois de ~8 px: um clique com a mão tremendo mudava o widget de casa
                     let lim = 8.max(GetSystemMetrics(SM_CXDRAG) * 2);
+                    if let Some(c_) = st.canto {
+                        if !st.dragging && (dx.abs() > lim || dy.abs() > lim) {
+                            st.dragging = true;
+                            st.moves.retain(|mv| mv.w != d);
+                        }
+                        if st.dragging {
+                            puxa_canto(d, &c_, dx, dy);
+                        }
+                        return LRESULT(0);
+                    }
                     if !st.dragging && (dx.abs() > lim || dy.abs() > lim) {
                         // começou a arrastar: por cima dos outros, sombra na casa atual
                         st.dragging = true;
@@ -1609,7 +1936,16 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     if m == WM_LBUTTONUP {
                         let _ = ReleaseCapture();
                     }
-                    if dragged {
+                    let canto = st.canto.take();
+                    if let Some(c_) = canto.filter(|_| dragged) {
+                        let t = tamanho_de(&st.w[d]);
+                        if t != c_.tam {
+                            shell::set_setting(&format!("widget.{}.tam", st.w[d].id), &t.to_string());
+                            save_cell(d);
+                        }
+                        let g = grid_now(st.w[d].wnd);
+                        encaixa(d, &g, false); // pego no meio da mola, ele parava fora da casa
+                    } else if dragged {
                         // encaixa na casa com a mola
                         st.w[d].rc = st.target_rc;
                         st.w[d].row = st.target_row;
@@ -1679,6 +2015,14 @@ unsafe extern "system" fn timer_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
             }
             if shell::setting("barra_clima", "0") == "1" {
                 crate::menubar::render_all(); // o tempo da barra de menus
+            }
+            LRESULT(0)
+        }
+        WM_WG_MUSIC => {
+            if ilha::tocando(&mut st.musica) {
+                if let Some(i) = st.w.iter().position(|w| w.kind == Kind::Music) {
+                    paint(i);
+                }
             }
             LRESULT(0)
         }
@@ -1755,6 +2099,16 @@ pub fn settings_changed() {
             fetch();
         }
     }
+    // as cidades (app Relógio) ou o formato da hora mudaram: os relógios pintam já
+    let rel = ["relogioCidades", "relogio_formato", "widget.relogio.cidade", "widget.digital.cidade", "widget.digital.formato"].map(|k| shell::setting(k, "")).join("\n");
+    if rel != st.last_rel {
+        st.last_rel = rel;
+        for i in 0..st.w.len() {
+            if matches!(st.w[i].kind, Kind::World | Kind::Clock | Kind::Digital) {
+                paint(i);
+            }
+        }
+    }
     for i in 0..st.w.len() {
         if st.w[i].wnd.0.is_null() {
             continue;
@@ -1765,9 +2119,9 @@ pub fn settings_changed() {
         }
     }
 }
-/// widget.<id>.on quando a pessoa nunca escolheu: os do Mac ligados; o relógio digital (novo) desligado
+/// widget.<id>.on quando a pessoa nunca escolheu: os do Mac ligados; o relógio digital e o Tocando Agora desligados
 fn padrao_on(k: Kind) -> &'static str {
-    if k == Kind::Digital {
+    if matches!(k, Kind::Digital | Kind::Music) {
         "0"
     } else {
         "1"
@@ -1781,6 +2135,7 @@ fn lista() -> Vec<Widget> {
         Widget::new(Kind::World, "mundial", "Relógio Mundial", MEDIUM, SMALL),
         Widget::new(Kind::Sun, "sol", "Nascer do Sol", SMALL, SMALL),
         Widget::new(Kind::Digital, "digital", "Relógio Digital", SMALL, SMALL),
+        Widget::new(Kind::Music, "musica", "Tocando Agora", MEDIUM, SMALL),
     ]
 }
 pub fn create(hi: HINSTANCE) -> bool {
@@ -1878,10 +2233,15 @@ pub fn foto(tela_w: f32, tela_h: f32, barra_h: f32, dock_h: f32, todos: bool) {
         if let Some(ch) = t.chars().next() {
             aplica_tamanho(i, ch);
         }
-        st.w[i].on = todos || shell::setting(&format!("widget.{}.on", st.w[i].id), "1") != "0"; // todos: mesmo os desligados
+        st.w[i].on = todos || shell::setting(&format!("widget.{}.on", st.w[i].id), padrao_on(st.w[i].kind)) != "0"; // todos: mesmo os desligados
         if st.w[i].on {
             position(i, false, false);
         }
+    }
+    if todos {
+        // uma faixa de exemplo: a foto não fala com os apps de mídia
+        let art = (0..64 * 64u32).flat_map(|p| [(90 + p / 64 * 2) as u8, (60 + p % 64) as u8, 220 - (p / 64) as u8, 255]).collect();
+        st.musica = ilha::Tocando { has: true, playing: true, title: "Uma música com o nome bem comprido".into(), artist: "Artista".into(), art, aw: 64, ah: 64, ..Default::default() };
     }
     let g = grid_now(HWND::default());
     for i in 0..st.w.len() {
@@ -1896,12 +2256,59 @@ pub fn foto(tela_w: f32, tela_h: f32, barra_h: f32, dock_h: f32, todos: bool) {
             // o vidro de trás (no Shell é o desfoque do DWM): um véu na tinta dele
             let est = ui::icon_style();
             let vidro = (est == "transparente" || est == "tingido") && !backdrop::current().reduce;
-            let veu = if st.dark || vidro { c(0.12, 0.12, 0.13, 0.55) } else if kind == Kind::Clock || kind == Kind::Digital { c(0.96, 0.95, 1.0, 0.55) } else { c(1.0, 1.0, 1.0, 0.0) };
+            let veu = if st.dark || vidro { c(0.12, 0.12, 0.13, 0.55) } else if matches!(kind, Kind::Clock | Kind::Digital | Kind::Music) { c(0.96, 0.95, 1.0, 0.55) } else { c(1.0, 1.0, 1.0, 0.0) };
             if let Ok(br) = dc.CreateSolidColorBrush(&veu, None) {
                 dc.FillRoundedRectangle(&rr(rf(0.0, 0.0, ww_, hh_), widget_radius(), widget_radius()), &br);
             }
             draw_widget(&dc, kind, ww_, hh_, true);
         }
         ui::gpu_end(&mut surf);
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn cidades_do_relogio_mundial() {
+        let nomes = |s_: &str| le_cidades(s_).into_iter().map(|c| c.name).collect::<Vec<_>>();
+        assert_eq!(nomes("Lisboa|GMT Standard Time;UTC|UTC"), ["Lisboa", "UTC"]);
+        assert_eq!(nomes("a|1;b|2;c|3;d|4;e|5").len(), 4);
+        assert_eq!(nomes("")[0], "Cupertino"); // lista vazia no app Relógio: as do padrão
+    }
+    #[test]
+    fn formato_da_hora() {
+        let t = |h| SYSTEMTIME { wHour: h, wMinute: 5, ..Default::default() };
+        assert_eq!(shell::hora_em(&t(14), false, false, false), "14:05");
+        assert_eq!(shell::hora_em(&t(14), false, false, true), "2:05");
+        assert_eq!(shell::hora_em(&t(0), false, false, true), "12:05");
+    }
+    #[test]
+    fn puxar_pelo_canto() {
+        assert_eq!(canto_em(356.0, 170.0, 350.0, 165.0), Some((false, false)));
+        assert_eq!(canto_em(356.0, 170.0, 5.0, 165.0), Some((true, false)));
+        assert_eq!(canto_em(356.0, 170.0, 350.0, 80.0), None); // na borda, fora do canto
+        let t = |k, atual, w_, h| tamanho_perto(k, atual, w_, h, 361.0);
+        assert_eq!(t(Kind::Music, 'm', 361.0, 300.0), 'g');
+        assert_eq!(t(Kind::Music, 'm', 200.0, 170.0), 'p');
+        assert_eq!(t(Kind::Music, 'm', 340.0, 200.0), 'm');
+        assert_eq!(t(Kind::Music, 'g', 150.0, 150.0), 'p');
+        assert_eq!(t(Kind::Sun, 'm', 400.0, 400.0), 'm'); // o Nascer do Sol não tem o grande
+        // médio na coluna 1 da direita, linha 3: o canto oposto fica parado
+        let c_ = |esq, topo| Canto { esq, topo, tam: 'm', w: 361.0, h: 170.0, rc: 1, row: 3 };
+        assert_eq!(casa_do_canto(&c_(false, false), 'p'), (2, 3));
+        assert_eq!(casa_do_canto(&c_(true, false), 'p'), (1, 3));
+        assert_eq!(casa_do_canto(&c_(false, true), 'g'), (1, 2));
+        assert_eq!(casa_do_canto(&c_(true, true), 'm'), (1, 3));
+    }
+    #[test]
+    fn botoes_do_tocando_agora() {
+        for (w_, h) in [(SMALL, SMALL), (MEDIUM, SMALL), (MEDIUM, LARGE)] {
+            for (k, p) in botoes_musica(w_, h).0.iter().enumerate() {
+                assert_eq!(botao_musica_em(w_, h, p.x, p.y), Some(k));
+            }
+            assert_eq!(botao_musica_em(w_, h, 30.0, 30.0), None); // na capa
+        }
     }
 }
