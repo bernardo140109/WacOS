@@ -17,7 +17,8 @@ DLL fails to load (error 127).
 - **Fingerprint enrolled:** the screen showed only the clock and the keyboard did nothing. It now shows the photo, the
   name and a Touch ID icon, and the first key opens the password field (or the PIN, if there is no password).
 - **White squares instead of icons:** LogonUI runs as SYSTEM and can't see fonts installed only for the user.
-  `instalar.ps1` copies the 5 SF fonts it needs from the user's own PC. No font is included here.
+  `instalar.ps1` copies the 5 SF fonts it needs from the user fonts, `C:WindowsFonts` or the `fontes` folder of the WacOS
+  package, and warns if any is missing. Without them the icons are not drawn. No font is included here. (#18)
 
 ## New
 

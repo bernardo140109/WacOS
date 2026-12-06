@@ -1,3 +1,22 @@
+diff --git a/dist-wacos/README.txt b/dist-wacos/README.txt
+index 7d144e9..64bfb5e 100644
+--- a/dist-wacos/README.txt
++++ b/dist-wacos/README.txt
+@@ -22,6 +22,14 @@ Language
+   It applies the next time the lock screen opens. To go back to the display language:
+       reg delete HKLM\SOFTWARE\AuthUX /v Idioma /f
+ 
++Fonts
++  The icons and texts of the screen use Apple's SF Pro fonts, which are not part of this package. The lock screen
++  can't see fonts installed for one user only, so instalar.ps1 copies the 5 it needs to
++  C:\Windows\Web\Screen\macOS\fontes. It looks in your user fonts, in C:\Windows\Fonts and in the "fontes" folder of
++  the WacOS package. Without them the screen still works, with the Windows font and without those icons.
++  To add them later: run the WacOS installer, accept the SF Pro download, then run instalar.ps1 again.
++  desinstalar.ps1 removes the copies.
++
+ Install / uninstall
+   - Install:   right-click instalar.ps1 > Run with PowerShell (asks for administrator).
+                It creates a System Restore point first, then installs. Log: C:\AuthUX-backup\install.log
 diff --git a/dist-wacos/desinstalar.ps1 b/dist-wacos/desinstalar.ps1
 index a51464c..ae580fa 100644
 --- a/dist-wacos/desinstalar.ps1
@@ -12,10 +31,10 @@ index a51464c..ae580fa 100644
  Remove-Item "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\AuthUX" -Recurse -Force -ErrorAction SilentlyContinue
  L 'AuthUX removed. (C:\AuthUX-backup keeps the logs and the original .reg backups.)' 'Green'
 diff --git a/dist-wacos/instalar.ps1 b/dist-wacos/instalar.ps1
-index ae77d09..b85a303 100644
+index ae77d09..91f14ca 100644
 --- a/dist-wacos/instalar.ps1
 +++ b/dist-wacos/instalar.ps1
-@@ -122,6 +122,32 @@ try {
+@@ -122,6 +122,34 @@ try {
      Get-ChildItem "$env:SystemRoot\System32\AuthUX-old-*.dll" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
      if (Test-Path $alvo) { Rename-Item $alvo ('AuthUX-old-{0}-{1}.dll' -f (Get-Date -Format 'HHmmss'), [guid]::NewGuid().ToString('N').Substring(0, 6)) }
      Copy-Item (Join-Path $aqui 'AuthUX.dll') $alvo -Force
@@ -36,7 +55,8 @@ index ae77d09..b85a303 100644
 +        New-Item -ItemType Directory -Force $fontes | Out-Null
 +        $n = 0
 +        foreach ($nome in 'Text-Regular', 'Text-Medium', 'Text-Semibold', 'Text-Bold', 'Display-Semibold') {
-+            $de = "$env:LOCALAPPDATA\Microsoft\Windows\Fonts", "$env:SystemRoot\Fonts" | ForEach-Object { Join-Path $_ "SF-Pro-$nome.otf" } |
++            # do usuario, do Windows ou da pasta "fontes" do pacote do WacOS (issue #18)
++            $de = "$env:LOCALAPPDATA\Microsoft\Windows\Fonts", "$env:SystemRoot\Fonts", "$aqui\..\..\fontes" | ForEach-Object { Join-Path $_ "SF-Pro-$nome.otf" } |
 +                  Where-Object { Test-Path $_ } | Select-Object -First 1
 +            $para = "$fontes\SF-Pro-$nome.otf"
 +            # a tela aberta pode estar usando a fonte: a que ja esta la, do mesmo tamanho, fica
@@ -44,6 +64,7 @@ index ae77d09..b85a303 100644
 +            if (Test-Path $para) { $n++ }
 +        }
 +        L "  SF fonts for the lock screen: $n of 5"
++        if ($n -lt 5) { L '  Some SF fonts were not found: lock screen icons may be missing. See "Fonts" in README.txt.' 'Yellow' }
 +    } catch { L "  SF fonts not copied ($($_.Exception.Message)): the screen uses the Windows font" 'Yellow' }
      # instalação nova: zera o contador de quedas e o interruptor da volta automática
      Remove-Item "$dados\falhas", "$dados\desligado", "$dados\caiu-para-windows", "$dados\pedido-padrao", "$dados\restaurado-em" -Force -ErrorAction SilentlyContinue
