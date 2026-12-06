@@ -2103,6 +2103,10 @@ unsafe fn paint_on(rt: &ID2D1RenderTarget, k: f32, lbox: Option<LabelBox>) {
     let l = apps::list();
     for i in 0..st.items.len() {
         let it = st.items[i];
+        // um app saiu da lista e o Dock pintou antes de refazer os ícones: o índice velho derrubava o Shell
+        if matches!(it.kind, Kind::App | Kind::MinWin) && it.app as usize >= l.len() {
+            continue;
+        }
         if it.kind == Kind::Sep && leo {
             // Leopard: a "faixa de pedestres" do 10.5 em perspectiva
             let w = bg.right - bg.left;
