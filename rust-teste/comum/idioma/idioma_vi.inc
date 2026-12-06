@@ -269,6 +269,8 @@
 { L"Lembrar a visão de cada pasta no Finder", L"Ghi nhớ kiểu xem của từng thư mục trong Finder" },
 { L"Ícones, lista, colunas ou galeria, por pasta. As pastas sem escolha abrem na visão padrão.", L"Biểu tượng, danh sách, cột hoặc thư viện, theo từng thư mục. Thư mục chưa chọn sẽ mở ở kiểu xem mặc định." },
 { L"Gestos", L"Cử chỉ" },
+{ L"Central de Controle ampla", L"Trung tâm điều khiển rộng rãi" },
+{ L"Barras mais altas, mais espaço entre os controles e um só ícone em Tela e Som. Vale nos temas Tahoe e Golden Gate.", L"Thanh cao hơn, khoảng cách giữa các nút lớn hơn và chỉ một biểu tượng ở Màn hình và Âm thanh. Áp dụng cho giao diện Tahoe và Golden Gate." },
 { L"Três dedos como no Mac", L"Ba ngón như trên Mac" },
 { L"Deslizar três dedos para os lados troca de app sem abrir a tela do Windows; para cima abre o Mission Control e para baixo o Exposé do app. Enquanto estiver ligado, o gesto de três dedos do Windows fica desligado (volta ao desligar).", L"Vuốt ba ngón sang ngang để chuyển ứng dụng mà không mở màn hình của Windows; vuốt lên mở Mission Control và vuốt xuống mở Exposé của ứng dụng. Khi bật, cử chỉ ba ngón của Windows sẽ tắt (bật lại khi bạn tắt tùy chọn này)." },
 { L"Relógio Digital", L"Đồng hồ số" },
