@@ -305,6 +305,7 @@
 { L"Lembrar a visão de cada pasta no Finder", L"Zapamiętuj widok każdego folderu w Finderze" },
 { L"Ícones, lista, colunas ou galeria, por pasta. As pastas sem escolha abrem na visão padrão.", L"Ikony, lista, kolumny lub galeria, dla każdego folderu. Foldery bez wyboru otwierają się w widoku domyślnym." },
 { L"Gestos", L"Gesty" },
+{ L"Tamanho da Central de Controle", L"Rozmiar Centrum sterowania" },
 { L"Central de Controle ampla", L"Przestronne Centrum sterowania" },
 { L"Barras mais altas, mais espaço entre os controles e um só ícone em Tela e Som. Vale nos temas Tahoe e Golden Gate.", L"Wyższe paski, większe odstępy między kontrolkami i jedna ikona w sekcjach Ekran i Dźwięk. Dotyczy motywów Tahoe i Golden Gate." },
 { L"Três dedos como no Mac", L"Trzy palce jak na Macu" },

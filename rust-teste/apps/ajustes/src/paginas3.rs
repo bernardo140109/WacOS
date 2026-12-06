@@ -1275,7 +1275,8 @@ pub fn experimental() -> Page {
     // pedido no Discord: a Central com outras proporções (central.rs, amplo)
     let mut ampla = flag1("Central de Controle ampla", "cc_amplo", "0");
     ampla.detail = "Barras mais altas, mais espaço entre os controles e um só ícone em Tela e Som. Vale nos temas Tahoe e Golden Gate.".into();
-    p.groups.push(g(vec![ampla], "Central de Controle", ""));
+    let tamanho = def(slider("Tamanho da Central de Controle", 75.0, 110.0, || num_setting("cc_tamanho", 100.0), set_num("cc_tamanho"), "75 %", "110 %"), 100.0);
+    p.groups.push(g(vec![tamanho, ampla], "Central de Controle", ""));
     // build-63: a tela de bloqueio e de login do Mac (AuthUX), EXPERIMENTAL e desligada por padrão. Só aparece com a pasta
     // tools\authux do pacote; ligar roda o instalar.ps1 dela como administrador (com as proteções do AuthUX), desligar o
     // desinstalar.ps1, que devolve a tela do Windows

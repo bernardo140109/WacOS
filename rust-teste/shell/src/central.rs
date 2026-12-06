@@ -220,8 +220,29 @@ static CTLS: &[Ctl] = &[
     Ctl { id: "ajustestela", name: "Ajustes de Tela", cat: "Tela e Brilho", w: 1, h: 1, sym: "display", fb: 0xE7F8 },
     Ctl { id: "bateria", name: "Modo de Baixo Consumo", cat: "Bateria", w: 1, h: 1, sym: "battery.25percent", fb: 0xE850 },
 ];
-fn find_ctl(id: &str) -> Option<&'static Ctl> {
-    CTLS.iter().find(|c| c.id == id)
+/// o controle sem o tamanho escolhido: "wifi_p" (a cápsula pequena, um círculo) e "escuro_g" (o círculo grande, uma
+/// cápsula com o nome) são o "wifi" e o "escuro"
+fn base(id: &str) -> &str {
+    id.strip_suffix("_p").or_else(|| id.strip_suffix("_g")).unwrap_or(id)
+}
+/// o controle de um id do cc_layout e quantas colunas ele ocupa
+fn find_ctl(id: &str) -> Option<(&'static Ctl, i32)> {
+    let ct = CTLS.iter().find(|c| c.id == base(id))?;
+    if ct.id == id {
+        Some((ct, ct.w))
+    } else if muda_tam(ct) && (ct.w == 2) == id.ends_with("_p") {
+        Some((ct, 3 - ct.w))
+    } else {
+        None
+    }
+}
+/// os que o Editar Controles deixa trocar de tamanho: as cápsulas e os círculos
+fn muda_tam(ct: &Ctl) -> bool {
+    ct.h == 1 && ct.w <= 2
+}
+/// o id do controle com w colunas
+fn id_com(ct: &Ctl, w: i32) -> String {
+    format!("{}{}", ct.id, if w == ct.w { "" } else if w == 1 { "_p" } else { "_g" })
 }
 const DEFAULT_LAYOUT: &str = "wifi|tocando|bluetooth|airdrop|organizador|espelhar|escuro|captura|foco|tela|som";
 #[derive(Clone, Copy, PartialEq)]
@@ -241,6 +262,8 @@ struct Out {
 #[derive(Clone, Copy)]
 struct Slot {
     c: &'static Ctl,
+    /// colunas (o tamanho escolhido)
+    w: i32,
     r: RectF,
     idx: usize,
 }
@@ -288,6 +311,12 @@ struct C {
     pressed_r: RectF,
     press_idx: i32,
     down_pt: Ponto,
+    /// Editar Controles: o controle com o lado sendo puxado e quantas colunas ele tinha
+    redim: Option<(&'static Ctl, i32)>,
+    /// Editar Controles: onde cada controle está agora (eles andam até o lugar novo)
+    pos: Vec<(&'static str, RectF)>,
+    pos_at: f64,
+    mexendo: bool,
     /// abrir e fechar no compositor: o conteúdo é desenhado uma vez só
     comp: bool,
     quadros: u32,
@@ -343,6 +372,10 @@ fn c() -> &'static mut C {
         pressed_r: rf(0.0, 0.0, 0.0, 0.0),
         press_idx: -1,
         down_pt: pt(0.0, 0.0),
+        redim: None,
+        pos: Vec::new(),
+        pos_at: 0.0,
+        mexendo: false,
         comp: false,
         quadros: 0,
         vidro: Vec::new(),
@@ -353,11 +386,15 @@ fn c() -> &'static mut C {
 fn tahoe() -> bool {
     liquid::on()
 }
-fn sc() -> f32 {
-    if c().foto.is_some() {
-        return ui::foto_scale();
+/// o tamanho da Central (cc_tamanho, 75 a 110 %; só Tahoe e Golden Gate)
+fn tam() -> f32 {
+    if !tahoe() {
+        return 1.0;
     }
-    ui::scale(c().wnd)
+    shell::setting("cc_tamanho", "100").trim().parse::<f32>().unwrap_or(100.0).clamp(75.0, 110.0) / 100.0
+}
+fn sc() -> f32 {
+    tam() * if c().foto.is_some() { ui::foto_scale() } else { ui::scale(c().wnd) }
 }
 fn inside(r: &RectF, p: Ponto) -> bool {
     p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom
@@ -394,7 +431,7 @@ fn saved_ids() -> Vec<String> {
     let s = shell::setting("cc_layout", DEFAULT_LAYOUT);
     let mut v: Vec<String> = Vec::new();
     for id in s.split('|') {
-        if find_ctl(id).is_some() && !v.iter().any(|x| x == id) {
+        if find_ctl(id).is_some() && !v.iter().any(|x| base(x) == base(id)) {
             v.push(id.into());
         }
     }
@@ -414,10 +451,10 @@ fn save_layout(v: &[String]) {
 fn layout_cc_for(ids: &[String]) -> (Vec<Slot>, f32) {
     let mut occ: Vec<[bool; 4]> = Vec::new();
     let mut bar_row: Vec<bool> = Vec::new();
-    let mut ps: Vec<(&'static Ctl, usize, usize, usize)> = Vec::new();
+    let mut ps: Vec<(&'static Ctl, usize, usize, usize, usize)> = Vec::new();
     for (i, id) in ids.iter().enumerate() {
-        let Some(ct) = find_ctl(id) else { continue };
-        let (w, h) = (ct.w as usize, ct.h as usize);
+        let Some((ct, w)) = find_ctl(id) else { continue };
+        let (w, h) = (w as usize, ct.h as usize);
         let mut row = 0;
         loop {
             let mut placed = false;
@@ -437,7 +474,7 @@ fn layout_cc_for(ids: &[String]) -> (Vec<Slot>, f32) {
                             bar_row[r] = true;
                         }
                     }
-                    ps.push((ct, row, col, i));
+                    ps.push((ct, w, row, col, i));
                     placed = true;
                 }
                 col += 1;
@@ -455,12 +492,16 @@ fn layout_cc_for(ids: &[String]) -> (Vec<Slot>, f32) {
         y += if bar_row[r] { t_bar() } else { T_CAP } + t_g();
     }
     ry[occ.len()] = y;
+    // em pixels inteiros: com a Central em 85 %, por exemplo, as bordas caíam entre dois pixels e borravam
+    let k = sc();
+    let q = |v: f32| (v * k).round() / k;
     let out = ps
         .iter()
-        .map(|&(ct, row, col, idx)| {
+        .map(|&(ct, cols, row, col, idx)| {
             let x = T_M + col as f32 * (T_CELL + t_g());
-            let w = ct.w as f32 * T_CELL + (ct.w - 1) as f32 * t_g();
-            Slot { c: ct, r: rf(x, ry[row], x + w, ry[row + ct.h as usize] - t_g()), idx }
+            let w = cols as f32 * T_CELL + (cols - 1) as f32 * t_g();
+            let (x, y, h) = (q(x), q(ry[row]), ry[row + ct.h as usize] - t_g() - ry[row]);
+            Slot { c: ct, w: cols as i32, r: rf(x, y, x + q(w), y + q(h)), idx }
         })
         .collect();
     (out, if occ.is_empty() { T_M } else { y - t_g() })
@@ -1776,8 +1817,9 @@ fn place() {
         let mut y = mi.rcMonitor.top + barra + (6.0 * k).round() as i32;
         // Tahoe (seção 40): os módulos começam 12 abaixo da barra e terminam a 14 da borda direita
         if tahoe() {
-            x = mi.rcMonitor.right - wpx - ((14.0 - T_M) * k).round() as i32;
-            y = mi.rcMonitor.top + barra + ((12.0 - T_M) * k).round() as i32;
+            let k0 = ui::scale(cs.wnd); // as folgas até a borda e a barra não mudam com o tamanho da Central
+            x = mi.rcMonitor.right - wpx - (14.0 * k0 - T_M * k).round() as i32;
+            y = mi.rcMonitor.top + barra + (12.0 * k0 - T_M * k).round() as i32;
         }
         if liquid::leopard() {
             y = mi.rcMonitor.top + barra;
@@ -2172,6 +2214,9 @@ fn paint_tahoe() {
             backdrop::fade(cs.back, mo.fade, mo.scale, cx, cy);
         }
     }
+    if cs.mexendo {
+        ui::frame_clock(cs.wnd, WM_CC_FRAME, true);
+    }
 }
 /// vidro "clear" da Central do macOS 26, medido na tela (seções 52 e 60): 31 % de um cinza 0,29 por cima do desfoque
 fn tahoe_tint() -> Cor {
@@ -2304,9 +2349,34 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
     let circle_c = |r: RectF, id: HitId, sy: &str, fb: u16, on: bool, on_color: Cor, arg: i32, pieces: &mut Vec<backdrop::Piece>| {
         let cr = (r.right - r.left).min(r.bottom - r.top) / 2.0;
         let cc = pt((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
-        piece(rf(cc.x - cr, cc.y - cr, cc.x + cr, cc.y + cr), cr, pieces);
+        piece(r, cr, pieces); // mais largo que alto só no caminho entre a cápsula e o círculo
         circle_btn(cc, if on { cr - 1.0 } else { cr }, on, sy, fb, on_color);
         hit(id, rf(cc.x - cr, cc.y - cr, cc.x + cr, cc.y + cr), arg);
+    };
+    // um círculo no tamanho grande: a cápsula com o nome, em até duas linhas
+    thread_local!(static TF_2: IDWriteTextFormat = {
+        let t = ui::fmt(12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        unsafe {
+            let _ = t.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            let _ = t.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            trimming(&t);
+        }
+        t
+    });
+    let tf_2 = TF_2.with(|t| t.clone());
+    let botao = |r: RectF, w: i32, ct: &Ctl, id: HitId, on: bool, on_color: Cor, arg: i32, pieces: &mut Vec<backdrop::Piece>| {
+        if w == 1 {
+            circle_c(r, id, ct.sym, ct.fb, on, on_color, arg, pieces);
+            return;
+        }
+        piece(r, (r.bottom - r.top) / 2.0, pieces);
+        let cc = pt(r.left + T_CAP / 2.0, (r.top + r.bottom) / 2.0);
+        circle_btn(cc, if amplo { 21.0 } else { 18.0 }, on, ct.sym, ct.fb, on_color);
+        let tx = cc.x + if amplo { 28.0 } else { 25.0 };
+        if r.right - 8.0 > tx {
+            text(dc, &br, &tr(ct.name), rf(tx, r.top + 4.0, r.right - 8.0, r.bottom - 4.0), &tf_2, white);
+        }
+        hit(id, r, arg);
     };
     let now_playing = |med: RectF, pieces: &mut Vec<backdrop::Piece>| {
         piece(med, 30.0, pieces);
@@ -2546,29 +2616,59 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
         let (mut slots, body_h) = layout_cc();
         if cs.drag_active {
             let did = cs.drag_id.clone();
-            slots.sort_by_key(|s| s.c.id == did); // o arrastado por último (por cima)
+            slots.sort_by_key(|s| s.c.id == base(&did)); // o arrastado por último (por cima)
         }
-        for sl in &slots {
+        // editando, os controles andam até o lugar (ou o tamanho) novo em vez de pular
+        let anda = cs.editing && !em_foto && !anim::reduce_motion();
+        let agora = anim::now();
+        let passo = 1.0 - (-(agora - cs.pos_at).clamp(1.0, 34.0) as f32 / 55.0).exp();
+        cs.pos_at = agora;
+        cs.mexendo = false;
+        if !anda {
+            cs.pos.clear();
+        }
+        let roxo = col(0.37, 0.36, 0.90, 1.0);
+        for sl in &mut slots {
             let id = sl.c.id;
             let mut r = sl.r;
-            if cs.drag_active && id == cs.drag_id {
+            let arrastado = cs.drag_active && id == base(&cs.drag_id);
+            if arrastado {
                 let (hw, hh) = ((r.right - r.left) / 2.0, (r.bottom - r.top) / 2.0);
                 r = rf(cs.drag_pt.x - hw, cs.drag_pt.y - hh, cs.drag_pt.x + hw, cs.drag_pt.y + hh);
             }
+            if anda {
+                match cs.pos.iter_mut().find(|p| p.0 == id) {
+                    Some(p) if !arrastado => {
+                        let v = |a: f32, b: f32| if (b - a).abs() < 0.4 { b } else { a + (b - a) * passo };
+                        p.1 = rf(v(p.1.left, r.left), v(p.1.top, r.top), v(p.1.right, r.right), v(p.1.bottom, r.bottom));
+                        cs.mexendo |= p.1 != r;
+                        r = p.1;
+                    }
+                    Some(p) => p.1 = r,
+                    None => cs.pos.push((id, r)),
+                }
+            }
+            sl.r = r;
+            let ct = sl.c;
             match id {
+                // a cápsula no tamanho pequeno: só o círculo, que liga e desliga
+                "wifi" if sl.w == 1 => circle_c(r, HitId::WifiBtn, ct.sym, ct.fb, st.radio[0] == 1, blue, -1, pieces),
+                "bluetooth" if sl.w == 1 => circle_c(r, HitId::BtBtn, ct.sym, ct.fb, st.radio[1] == 1, blue, -1, pieces),
+                "airdrop" if sl.w == 1 => circle_c(r, HitId::Airdrop, ct.sym, ct.fb, st.airdrop > 0, blue, -1, pieces),
+                "foco" if sl.w == 1 => circle_c(r, HitId::Focus, ct.sym, ct.fb, st.focus, roxo, -1, pieces),
                 "wifi" => capsule(r, HitId::WifiBtn, HitId::Wifi, sl.c.sym, sl.c.fb, "Wi‑Fi", &wifi_sub, st.radio[0] == 1, blue, pieces),
                 "bluetooth" => capsule(r, HitId::BtBtn, HitId::Bt, sl.c.sym, sl.c.fb, "Bluetooth", &bt_sub, st.radio[1] == 1, blue, pieces),
                 "airdrop" => capsule(r, HitId::Airdrop, HitId::Airdrop, sl.c.sym, sl.c.fb, "AirDrop", &air_sub, st.airdrop > 0, blue, pieces),
-                "foco" => capsule(r, HitId::Focus, HitId::FocusText, sl.c.sym, sl.c.fb, &tr("Foco"), "", st.focus, col(0.37, 0.36, 0.90, 1.0), pieces),
+                "foco" => capsule(r, HitId::Focus, HitId::FocusText, sl.c.sym, sl.c.fb, &tr("Foco"), "", st.focus, roxo, pieces),
                 "tocando" => now_playing(r, pieces),
                 "tela" => bar(r, &tr("Tela"), HitId::Display, HitId::Bright, if st.bright >= 0.0 { st.bright } else { 1.0 }, "sun.min", 0xE706, "sun.max", 0xE706, false, pieces),
                 "som" => bar(r, &tr("Som"), HitId::Sound, HitId::Volume, if st.mute { 0.0 } else { st.volume }, "speaker.fill", 0xE74F, "speaker.wave.3.fill", 0xE767, true, pieces),
-                "mission" => circle_c(r, HitId::Mission, sl.c.sym, sl.c.fb, false, blue, -1, pieces),
-                "organizador" => circle_c(r, HitId::Stage, sl.c.sym, sl.c.fb, palco::on(), blue, -1, pieces),
-                "espelhar" => circle_c(r, HitId::Mirror, sl.c.sym, sl.c.fb, false, blue, -1, pieces),
-                "escuro" => circle_c(r, HitId::Dark, sl.c.sym, sl.c.fb, dark, col(0.1, 0.1, 0.12, 1.0), -1, pieces),
-                "captura" => circle_c(r, HitId::Shot, sl.c.sym, sl.c.fb, false, blue, -1, pieces),
-                _ => circle_c(r, HitId::Extra, sl.c.sym, sl.c.fb, false, blue, sl.idx as i32, pieces),
+                "mission" => botao(r, sl.w, ct, HitId::Mission, false, blue, -1, pieces),
+                "organizador" => botao(r, sl.w, ct, HitId::Stage, palco::on(), blue, -1, pieces),
+                "espelhar" => botao(r, sl.w, ct, HitId::Mirror, false, blue, -1, pieces),
+                "escuro" => botao(r, sl.w, ct, HitId::Dark, dark, col(0.1, 0.1, 0.12, 1.0), -1, pieces),
+                "captura" => botao(r, sl.w, ct, HitId::Shot, false, blue, -1, pieces),
+                _ => botao(r, sl.w, ct, HitId::Extra, false, blue, sl.idx as i32, pieces),
             }
         }
         let mut y_end = body_h;
@@ -2588,16 +2688,25 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
             y_end += EDIT_ROWS as f32 * (T_CAP + t_g());
             // o "−" de cada controle
             for sl in &slots {
-                if cs.drag_active && cs.drag_id == sl.c.id {
+                if cs.drag_active && base(&cs.drag_id) == sl.c.id {
                     continue;
                 }
-                let rr = if sl.c.w == 1 && sl.c.h == 1 { (sl.r.right - sl.r.left) / 2.0 } else { (if amplo && sl.c.w == 4 { 36f32 } else { 26.0 }).min((sl.r.bottom - sl.r.top) / 2.0) };
+                let rr = if sl.w == 1 && sl.c.h == 1 { (sl.r.right - sl.r.left) / 2.0 } else { (if amplo && sl.c.w == 4 { 36f32 } else { 26.0 }).min((sl.r.bottom - sl.r.top) / 2.0) };
                 let mc = pt(sl.r.left + rr * 0.29 + 2.0, sl.r.top + rr * 0.29 + 2.0);
                 br.SetColor(&col(0.42, 0.42, 0.45, 0.96));
                 dc.FillEllipse(&ell(mc, 10.0, 10.0), &br);
                 br.SetColor(&col(1.0, 1.0, 1.0, 0.9));
                 dc.DrawEllipse(&ell(mc, 10.0, 10.0), &br, 1.0, None);
                 dc.FillRectangle(&rf(mc.x - 5.0, mc.y - 1.0, mc.x + 5.0, mc.y + 1.0), &br);
+                if muda_tam(sl.c) {
+                    // a alcinha do lado: puxar troca entre o círculo e a cápsula
+                    let (ax, ay) = (sl.r.right - 5.0, (sl.r.top + sl.r.bottom) / 2.0);
+                    let a = comum::rr(rf(ax - 2.5, ay - 10.0, ax + 2.5, ay + 10.0), 2.5, 2.5);
+                    br.SetColor(&col(1.0, 1.0, 1.0, 0.95));
+                    dc.FillRoundedRectangle(&a, &br);
+                    br.SetColor(&col(0.0, 0.0, 0.0, 0.25));
+                    dc.DrawRoundedRectangle(&a, &br, 0.75, None);
+                }
                 hit(HitId::Remove, rf(mc.x - 13.0, mc.y - 13.0, mc.x + 13.0, mc.y + 13.0), sl.idx as i32);
             }
         }
@@ -2716,7 +2825,7 @@ fn gal_paint() {
                 }
                 let ct = &CTLS[li];
                 let (cx, cy) = (x0 + (kk % 4) as f32 * cw + cw / 2.0, y + 30.0);
-                let inn = ids.iter().any(|x| x == ct.id);
+                let inn = ids.iter().any(|x| base(x) == ct.id);
                 let shape = if ct.w >= 2 { rf(cx - 46.0, cy - 22.0, cx + 46.0, cy + 22.0) } else { rf(cx - 26.0, cy - 26.0, cx + 26.0, cy + 26.0) };
                 liquid::tile(&rt, shape, (shape.bottom - shape.top) / 2.0, dark, 1.3);
                 let sb = if ct.w >= 2 { rf(shape.left + 12.0, cy - 9.0, shape.left + 30.0, cy + 9.0) } else { rf(cx - 11.0, cy - 11.0, cx + 11.0, cy + 11.0) };
@@ -2806,7 +2915,7 @@ fn gal_hide() {
     }
 }
 fn lp_pt(h: HWND, l: LPARAM) -> Ponto {
-    let k = ui::scale(h);
+    let k = if h == c().wnd { sc() } else { ui::scale(h) };
     pt(get_x_lparam(l) as f32 / k, get_y_lparam(l) as f32 / k)
 }
 unsafe extern "system" fn gal_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -2968,15 +3077,18 @@ fn gal_formats() {
 /// prévia com `id` no lugar mais perto de `p` (os outros se rearrumam como no Mac)
 fn drag_preview(id: &str, p: Ponto) {
     let h_before = panel_h();
-    let mut base = saved_ids();
-    base.retain(|x| x != id);
+    let mut ids = saved_ids();
+    // da galeria vem sem o tamanho: um controle que já está na Central fica com o dele
+    let id = ids.iter().find(|x| base(x) == base(id)).cloned().unwrap_or_else(|| id.to_string());
+    let id = id.as_str();
+    ids.retain(|x| x != id);
     let mut best = Vec::new();
     let mut bd = f32::MAX;
-    for kk in 0..=base.len() {
-        let mut v = base.clone();
+    for kk in 0..=ids.len() {
+        let mut v = ids.clone();
         v.insert(kk, id.into());
         for sl in layout_cc_for(&v).0 {
-            if sl.c.id != id {
+            if sl.c.id != base(id) {
                 continue;
             }
             let (cx, cy) = ((sl.r.left + sl.r.right) / 2.0, (sl.r.top + sl.r.bottom) / 2.0);
@@ -3049,6 +3161,33 @@ fn gallery_drop(screen: POINT) {
         }
     }
 }
+/// o controle com a alcinha do lado em p
+fn na_alca(p: Ponto) -> Option<Slot> {
+    layout_cc().0.into_iter().find(|s| muda_tam(s.c) && p.x > s.r.right - 14.0 && p.x < s.r.right + 4.0 && p.y > s.r.top && p.y < s.r.bottom)
+}
+/// quantas colunas fica um controle de `w` colunas com o lado puxado dx. Crescer pede pouco: na última coluna a borda da
+/// tela está a 14 pt
+fn colunas_puxado(w: i32, dx: f32) -> i32 {
+    match w {
+        1 if dx > 8.0 => 2,
+        2 if dx < -20.0 => 1,
+        _ => w,
+    }
+}
+fn redimensiona(ct: &Ctl, w0: i32, x: f32) {
+    let cs = c();
+    let novo = id_com(ct, colunas_puxado(w0, x - cs.down_pt.x));
+    let ids = layout_ids();
+    let v: Vec<String> = ids.iter().map(|i| if base(i) == ct.id { novo.clone() } else { i.clone() }).collect();
+    if v != ids {
+        let h = panel_h();
+        cs.preview = v;
+        if (panel_h() - h).abs() > 0.5 {
+            place();
+        }
+        ui::frame_clock(cs.wnd, WM_CC_FRAME, true);
+    }
+}
 fn start_edit() {
     if !tahoe() {
         return;
@@ -3076,7 +3215,7 @@ fn end_edit() {
 }
 fn toggle_ctl(id: &str) {
     let mut v = layout_ids();
-    if let Some(i) = v.iter().position(|x| x == id) {
+    if let Some(i) = v.iter().position(|x| base(x) == base(id)) {
         v.remove(i);
     } else {
         v.push(id.into());
@@ -3195,6 +3334,10 @@ fn close() {
     menubar::sound_changed(false); // a cápsula do ícone da barra sai
     cs.closed_at = unsafe { GetTickCount() };
     cs.drag = None;
+    cs.redim = None;
+    cs.press_idx = -1;
+    cs.drag_active = false;
+    cs.preview.clear();
     unsafe {
         let _ = KillTimer(cs.wnd, T_POLL);
     }
@@ -3338,6 +3481,14 @@ fn click(p: Ponto) {
     if cs.editing {
         // editando: o "−", o Concluído, e pressionar um controle para arrastar
         if hit.id != HitId::Remove && hit.id != HitId::Edit {
+            if let Some(s) = na_alca(p) {
+                cs.redim = Some((s.c, s.w));
+                cs.down_pt = p;
+                unsafe {
+                    SetCapture(cs.wnd);
+                }
+                return;
+            }
             for sl in layout_cc().0 {
                 if inside(&sl.r, p) {
                     cs.press_idx = sl.idx as i32;
@@ -3523,7 +3674,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
             if cs.closing && motion().done {
                 hide_now();
                 ui::frame_clock(h, WM_CC_FRAME, false);
-            } else if cs.open && motion().done && !knobs && !(cs.detail.is_some() && anim::now() - cs.detail_at < 450.0) && cs.press.x < 0.0 && press_grow() < 0.001 {
+            } else if cs.open && motion().done && !knobs && !cs.mexendo && !(cs.detail.is_some() && anim::now() - cs.detail_at < 450.0) && cs.press.x < 0.0 && press_grow() < 0.001 {
                 ui::frame_clock(h, WM_CC_FRAME, false);
             }
             ui::frame_ack(h, WM_CC_FRAME);
@@ -3552,6 +3703,16 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
                 paint();
             }
             return LRESULT(0);
+        }
+        WM_SETCURSOR if cs.editing => {
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            let _ = ScreenToClient(h, &mut p);
+            let k = sc();
+            if cs.redim.is_some() || na_alca(pt(p.x as f32 / k, p.y as f32 / k)).is_some() {
+                SetCursor(LoadCursorW(None, IDC_SIZEWE).unwrap_or_default());
+                return LRESULT(1);
+            }
         }
         WM_MOUSELEAVE => {
             cs.hover = pt(-1.0, -1.0);
@@ -3585,6 +3746,8 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
             }
             if cs.drag.is_some() && w.0 & 1 != 0 {
                 drag_to(p.x);
+            } else if let (Some((ct, w0)), true) = (cs.redim, w.0 & 1 != 0) {
+                redimensiona(ct, w0, p.x);
             } else if cs.editing && cs.press_idx >= 0 && w.0 & 1 != 0 {
                 if !cs.drag_active && (p.x - cs.down_pt.x).hypot(p.y - cs.down_pt.y) < 6.0 {
                     return LRESULT(0);
@@ -3600,6 +3763,15 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
                 cs.press = pt(-1.0, -1.0);
                 cs.release_at = anim::now();
                 ui::frame_clock(h, WM_CC_FRAME, true);
+            }
+            if cs.redim.take().is_some() {
+                let _ = ReleaseCapture();
+                let v = std::mem::take(&mut cs.preview);
+                if !v.is_empty() {
+                    save_layout(&v);
+                }
+                paint();
+                return LRESULT(0);
             }
             if cs.press_idx >= 0 {
                 cs.press_idx = -1;
@@ -3949,8 +4121,8 @@ pub fn foto(tela_w: f32, detalhe: Option<&str>, editando: bool) {
     let mut x = tela_w - wd - 8.0;
     let mut y = menubar::bar_pt() + 6.0;
     if tahoe() {
-        x = tela_w - wd - (14.0 - T_M);
-        y = menubar::bar_pt() + (12.0 - T_M);
+        x = tela_w - 14.0 - (wd - T_M) * tam();
+        y = menubar::bar_pt() + 12.0 - T_M * tam();
     }
     if liquid::leopard() {
         y = menubar::bar_pt();
@@ -3974,6 +4146,29 @@ pub fn bluetooth_batteries() -> Vec<BtDevice> {
 #[cfg(test)]
 mod testes {
     use super::*;
+    #[test]
+    fn tamanhos_dos_controles() {
+        let t = |id| find_ctl(id).map(|(ct, w)| (ct.id, w));
+        assert_eq!(t("bluetooth"), Some(("bluetooth", 2)));
+        assert_eq!(t("bluetooth_p"), Some(("bluetooth", 1)));
+        assert_eq!(t("escuro_g"), Some(("escuro", 2)));
+        // não existem: a cápsula já é a grande, o círculo já é o pequeno, Som e Tocando Agora têm um tamanho só
+        assert_eq!([t("bluetooth_g"), t("escuro_p"), t("som_p"), t("tocando_p")], [None; 4]);
+        for id in ["wifi", "wifi_p", "captura", "captura_g"] {
+            let (ct, w) = find_ctl(id).unwrap();
+            assert_eq!(id_com(ct, w), id);
+        }
+        assert_eq!([(2, -30.0), (2, -5.0), (2, 40.0), (1, 12.0), (1, 3.0), (1, -40.0)].map(|(w, dx)| colunas_puxado(w, dx)), [1, 2, 2, 2, 1, 1]);
+    }
+    /// o layout de fábrica continua na mesma grade, e a cápsula pequena abre espaço para os vizinhos
+    #[test]
+    fn grade_com_tamanhos() {
+        let l = |s: &str| layout_cc_for(&s.split('|').map(String::from).collect::<Vec<_>>());
+        let (v, h) = l(DEFAULT_LAYOUT);
+        assert_eq!((v.len(), h), (11, 8.0 + 6.0 * 64.0 + 5.0 * 12.0));
+        let (v, _) = l("wifi_p|bluetooth_p|escuro_g");
+        assert_eq!(v.iter().map(|s| (s.r.left, s.r.top, s.r.right - s.r.left)).collect::<Vec<_>>(), [(8.0, 8.0, 64.0), (84.0, 8.0, 64.0), (160.0, 8.0, 140.0)]);
+    }
     /// arrastando: poucos valores vão para o monitor, e o último sempre chega
     #[test]
     fn fila_do_brilho() {

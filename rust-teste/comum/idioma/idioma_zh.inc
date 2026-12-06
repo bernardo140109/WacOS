@@ -470,6 +470,7 @@
 { L"Lembrar a visão de cada pasta no Finder", L"在访达中记住每个文件夹的显示方式" },
 { L"Ícones, lista, colunas ou galeria, por pasta. As pastas sem escolha abrem na visão padrão.", L"按文件夹选择图标、列表、分栏或画廊。未选择的文件夹以默认显示方式打开。" },
 { L"Gestos", L"手势" },
+{ L"Tamanho da Central de Controle", L"控制中心大小" },
 { L"Central de Controle ampla", L"宽松的控制中心" },
 { L"Barras mais altas, mais espaço entre os controles e um só ícone em Tela e Som. Vale nos temas Tahoe e Golden Gate.", L"更高的滑块栏、更大的控件间距，“显示器”和“声音”只保留一个图标。适用于 Tahoe 和 Golden Gate 主题。" },
 { L"Três dedos como no Mac", L"像 Mac 一样的三指手势" },

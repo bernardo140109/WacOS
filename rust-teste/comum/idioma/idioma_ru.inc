@@ -305,6 +305,7 @@
 { L"Lembrar a visão de cada pasta no Finder", L"Запоминать вид каждой папки в Finder" },
 { L"Ícones, lista, colunas ou galeria, por pasta. As pastas sem escolha abrem na visão padrão.", L"Значки, список, колонки или галерея — для каждой папки. Папки без выбора открываются в виде по умолчанию." },
 { L"Gestos", L"Жесты" },
+{ L"Tamanho da Central de Controle", L"Размер Пункта управления" },
 { L"Central de Controle ampla", L"Просторный Пункт управления" },
 { L"Barras mais altas, mais espaço entre os controles e um só ícone em Tela e Som. Vale nos temas Tahoe e Golden Gate.", L"Более высокие панели, больше места между элементами и один значок в разделах «Экран» и «Звук». Действует в темах Tahoe и Golden Gate." },
 { L"Três dedos como no Mac", L"Три пальца, как на Mac" },

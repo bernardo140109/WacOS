@@ -305,6 +305,7 @@
 { L"Lembrar a visão de cada pasta no Finder", L"Finderでフォルダごとに表示を記憶" },
 { L"Ícones, lista, colunas ou galeria, por pasta. As pastas sem escolha abrem na visão padrão.", L"アイコン、リスト、カラム、ギャラリーをフォルダごとに。選択していないフォルダはデフォルトの表示で開きます。" },
 { L"Gestos", L"ジェスチャ" },
+{ L"Tamanho da Central de Controle", L"コントロールセンターのサイズ" },
 { L"Central de Controle ampla", L"ゆったりしたコントロールセンター" },
 { L"Barras mais altas, mais espaço entre os controles e um só ícone em Tela e Som. Vale nos temas Tahoe e Golden Gate.", L"バーを高くし、コントロールの間隔を広げ、ディスプレイとサウンドのアイコンを1つにします。TahoeとGolden Gateのテーマで有効です。" },
 { L"Três dedos como no Mac", L"Mac のような 3 本指" },

@@ -305,6 +305,7 @@
 { L"Lembrar a visão de cada pasta no Finder", L"Ricorda la vista di ogni cartella nel Finder" },
 { L"Ícones, lista, colunas ou galeria, por pasta. As pastas sem escolha abrem na visão padrão.", L"Icone, elenco, colonne o galleria, per cartella. Le cartelle senza scelta si aprono nella vista predefinita." },
 { L"Gestos", L"Gesti" },
+{ L"Tamanho da Central de Controle", L"Dimensione del Centro di Controllo" },
 { L"Central de Controle ampla", L"Centro di Controllo spazioso" },
 { L"Barras mais altas, mais espaço entre os controles e um só ícone em Tela e Som. Vale nos temas Tahoe e Golden Gate.", L"Barre più alte, più spazio tra i controlli e una sola icona in Schermo e Suono. Vale per i temi Tahoe e Golden Gate." },
 { L"Três dedos como no Mac", L"Tre dita come sul Mac" },

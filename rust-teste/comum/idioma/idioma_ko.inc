@@ -305,6 +305,7 @@
 { L"Lembrar a visão de cada pasta no Finder", L"Finder에서 폴더마다 보기 방식 기억" },
 { L"Ícones, lista, colunas ou galeria, por pasta. As pastas sem escolha abrem na visão padrão.", L"폴더마다 아이콘, 목록, 열 또는 갤러리. 선택하지 않은 폴더는 기본 보기로 열립니다." },
 { L"Gestos", L"제스처" },
+{ L"Tamanho da Central de Controle", L"제어 센터 크기" },
 { L"Central de Controle ampla", L"넓은 제어 센터" },
 { L"Barras mais altas, mais espaço entre os controles e um só ícone em Tela e Som. Vale nos temas Tahoe e Golden Gate.", L"막대가 더 높아지고 제어 항목 사이 간격이 넓어지며 디스플레이와 사운드에 아이콘이 하나만 표시됩니다. Tahoe 및 Golden Gate 테마에 적용됩니다." },
 { L"Três dedos como no Mac", L"Mac처럼 세 손가락" },

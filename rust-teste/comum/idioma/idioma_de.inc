@@ -305,6 +305,7 @@
 { L"Lembrar a visão de cada pasta no Finder", L"Darstellung für jeden Ordner im Finder merken" },
 { L"Ícones, lista, colunas ou galeria, por pasta. As pastas sem escolha abrem na visão padrão.", L"Symbole, Liste, Spalten oder Galerie, pro Ordner. Ordner ohne Auswahl öffnen in der Standarddarstellung." },
 { L"Gestos", L"Gesten" },
+{ L"Tamanho da Central de Controle", L"Größe des Kontrollzentrums" },
 { L"Central de Controle ampla", L"Geräumiges Kontrollzentrum" },
 { L"Barras mais altas, mais espaço entre os controles e um só ícone em Tela e Som. Vale nos temas Tahoe e Golden Gate.", L"Höhere Leisten, mehr Abstand zwischen den Steuerelementen und nur ein Symbol bei Anzeige und Ton. Gilt für die Themen Tahoe und Golden Gate." },
 { L"Três dedos como no Mac", L"Drei Finger wie auf dem Mac" },

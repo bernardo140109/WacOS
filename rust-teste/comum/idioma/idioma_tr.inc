@@ -305,6 +305,7 @@
 { L"Lembrar a visão de cada pasta no Finder", L"Finder'da her klasörün görünümünü hatırla" },
 { L"Ícones, lista, colunas ou galeria, por pasta. As pastas sem escolha abrem na visão padrão.", L"Klasör başına simgeler, liste, sütunlar veya galeri. Seçim yapılmamış klasörler varsayılan görünümde açılır." },
 { L"Gestos", L"Hareketler" },
+{ L"Tamanho da Central de Controle", L"Denetim Merkezi boyutu" },
 { L"Central de Controle ampla", L"Geniş Denetim Merkezi" },
 { L"Barras mais altas, mais espaço entre os controles e um só ícone em Tela e Som. Vale nos temas Tahoe e Golden Gate.", L"Daha yüksek çubuklar, denetimler arasında daha fazla boşluk ve Ekran ile Ses’te tek simge. Tahoe ve Golden Gate temalarında geçerlidir." },
 { L"Três dedos como no Mac", L"Mac'teki gibi üç parmak" },

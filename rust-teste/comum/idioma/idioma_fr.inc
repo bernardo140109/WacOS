@@ -305,6 +305,7 @@
 { L"Lembrar a visão de cada pasta no Finder", L"Mémoriser la présentation de chaque dossier dans le Finder" },
 { L"Ícones, lista, colunas ou galeria, por pasta. As pastas sem escolha abrem na visão padrão.", L"Icônes, liste, colonnes ou galerie, par dossier. Les dossiers sans choix s'ouvrent dans la présentation par défaut." },
 { L"Gestos", L"Gestes" },
+{ L"Tamanho da Central de Controle", L"Taille du Centre de contrôle" },
 { L"Central de Controle ampla", L"Centre de contrôle spacieux" },
 { L"Barras mais altas, mais espaço entre os controles e um só ícone em Tela e Som. Vale nos temas Tahoe e Golden Gate.", L"Barres plus hautes, plus d’espace entre les commandes et une seule icône dans Affichage et Son. S’applique aux thèmes Tahoe et Golden Gate." },
 { L"Três dedos como no Mac", L"Trois doigts comme sur Mac" },
