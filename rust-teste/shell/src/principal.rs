@@ -1308,7 +1308,10 @@ fn is_fullscreen(mut fg: HWND) -> bool {
         if DwmGetWindowAttribute(fg, DWMWA_CLOAKED, &mut cloak as *mut _ as *mut _, 4).is_ok() && cloak != 0 {
             return false;
         }
-        if !GetPropW(fg, w!("MacJanelaAmpliada")).0.is_null() {
+        // ampliada que tirou a barra de título e a borda entrou na tela cheia do próprio app (Stremio): a marca continua
+        // na janela, mas o Dock e a barra de menus têm de sumir
+        let moldura = GetWindowLongW(fg, GWL_STYLE) as u32 & (WS_CAPTION.0 | WS_THICKFRAME.0) != 0;
+        if moldura && !GetPropW(fg, w!("MacJanelaAmpliada")).0.is_null() {
             return false;
         }
         let hm = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
