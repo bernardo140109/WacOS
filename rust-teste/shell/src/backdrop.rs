@@ -186,6 +186,8 @@ struct Entry {
     content_h: i32,
     /// vidro real: a superfície desenhada com o fundo capturado (rg::use_)
     real: bool,
+    /// colada na mesa (os widgets): atrás dela só há o papel de parede e os ícones, nunca a janela de um app
+    mesa: bool,
     /// issue #538: queria o vidro real, mas está noutro monitor (a montagem é só do principal): fica o fosco até voltar
     real_fora: bool,
     surf: Option<CompositionDrawingSurface>,
@@ -685,6 +687,7 @@ pub fn attach(h: HWND) -> bool {
             content_w: 0,
             content_h: 0,
             real: false,
+            mesa: false,
             real_fora: false,
             surf: None,
             surf_brush: None,
@@ -702,6 +705,12 @@ pub fn attach(h: HWND) -> bool {
         log!("vidro: attach falhou ({:08X} {})", e.code().0 as u32, e.message());
     }
     r.is_ok()
+}
+/// esta peça fica colada na mesa: o vidro dela usa só o papel de parede e os ícones (chame logo depois do attach)
+pub fn colada_na_mesa(h: HWND) {
+    if let Some(e) = entry(h) {
+        e.mesa = true;
+    }
 }
 /// a janela vai ser destruída: solta o vidro dela
 pub fn detach(h: HWND) {

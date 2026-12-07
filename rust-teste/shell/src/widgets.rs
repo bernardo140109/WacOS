@@ -2272,6 +2272,7 @@ fn cria_janelas(i: usize) -> bool {
             return false;
         }
         let glass = backdrop::attach(back);
+        backdrop::colada_na_mesa(back);
         if !glass {
             let _ = DestroyWindow(back);
             back = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("ShellWidgetFundo"), w!(""), WS_POPUP, 0, 0, 10, 10, None, None, hi, None).unwrap_or_default();
