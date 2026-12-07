@@ -1597,6 +1597,7 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
         }
     }
     let reload = reg_msg("ShellAjustesMudaram");
+    let foco_mudou = reg_msg("ShellFocoMudou");
     if m == reg_msg("ShellReiniciar") {
         // o Shell novo abre já (depois de compilar, é a versão nova) e espera este sair
         let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1797,6 +1798,10 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
         ajustes_mudaram();
         return LRESULT(0);
     }
+    if m == foco_mudou {
+        foco::atualizar(0); // Não Perturbe mudado nos Ajustes
+        return LRESULT(0);
+    }
     let shk = WM_SHELLHOOK.load(Ordering::Relaxed);
     if shk != 0 && m == shk {
         match w_.0 as u32 & 0x7FFF {
@@ -1810,7 +1815,8 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
                     // enquanto pula a faixa inteira do Dock fica com o mouse
                     if let Some(a) = apps::of_window(HWND(l.0 as *mut _)) {
                         let agora = GetTickCount();
-                        if shell::setting("pulo_notificacao", "1") == "1" && (a.attention_at == 0 || agora.wrapping_sub(a.attention_at) > 30000) {
+                        foco::atualizar(5000);
+                        if !foco::calado() && shell::setting("pulo_notificacao", "1") == "1" && (a.attention_at == 0 || agora.wrapping_sub(a.attention_at) > 30000) {
                             a.attention_at = agora;
                             dock::update();
                         }
