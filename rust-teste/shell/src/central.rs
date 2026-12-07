@@ -3578,6 +3578,20 @@ pub fn ilha_atualiza(w: isize, msg: u32) {
         }
     });
 }
+/// os rádios, se ainda não foram lidos (o widget Controles); a leitura é numa thread
+pub fn le_radios() {
+    if shell::foto() || !with_st(|s| s.radio.contains(&-2)) {
+        return;
+    }
+    let cw = c().wnd.0 as isize;
+    std::thread::spawn(move || unsafe {
+        let ci = CoInitializeEx(None, COINIT_MULTITHREADED);
+        load_radios(cw);
+        if ci.is_ok() {
+            CoUninitialize();
+        }
+    });
+}
 pub fn ilha_radio(k: usize, on: bool) {
     if k < 2 && with_st(|s| s.radio[k] >= 0) {
         set_radio(k, on);

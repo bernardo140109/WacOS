@@ -163,6 +163,15 @@ pub fn personalizar_mesa() -> Page {
         flag("Nascer do Sol", "widget.sol.on", "1", ""),
         flag("Relógio Digital", "widget.digital.on", "0", ""), // novo: desligado por padrão
         flag("Tocando Agora", "widget.musica.on", "0", ""),
+        flag("Sistema", "widget.sistema.on", "0", ""),
+        flag("Bateria", "widget.bateria.on", "0", ""),
+        flag("Lembretes", "widget.lembretes.on", "0", ""),
+        flag("Hoje", "widget.hoje.on", "0", ""),
+        flag("Apps", "widget.apps.on", "0", ""),
+        flag("Timers", "widget.timers.on", "0", ""),
+        flag("Controles", "widget.controles.on", "0", ""),
+        flag("Notícias", "widget.noticias.on", "0", ""),
+        flag("Foto", "widget.foto.on", "0", ""),
     ], "Widgets na Mesa", ""));
     p.groups.push(plain(buttons(vec![("Restaurar o Padrão", f0(|| {
         for k in ["mesa_icone_tamanho", "mesa_espaco", "mesa_texto"] {
