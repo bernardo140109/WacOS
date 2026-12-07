@@ -34,6 +34,9 @@ use crate::{anim, apps, backdrop, central, ilha, liquid, log, mesa, shell, ui};
 mod novos;
 
 const SMALL: f32 = 170.0;
+/// mini widget: quatro cabem na casa de um pequeno
+const MINI: f32 = 80.0;
+const PASSO_MINI: f32 = SMALL - MINI;
 const MEDIUM: f32 = 356.0;
 const LARGE: f32 = MEDIUM;
 const GAP: f32 = 16.0;
@@ -49,8 +52,12 @@ const SPRING_RESPONSE: f32 = 0.40;
 const SPRING_DAMPING: f32 = 0.86;
 
 /// o canto de cada widget
-fn raio(_k: Kind) -> f32 {
-    widget_radius()
+fn raio(k: Kind) -> f32 {
+    if novos::mini(k) {
+        widget_radius() * 0.75
+    } else {
+        widget_radius()
+    }
 }
 /// Tahoe: mais redondos
 fn widget_radius() -> f32 {
@@ -81,6 +88,12 @@ enum Kind {
     Controles,
     Noticias,
     Foto,
+    MiniData,
+    MiniDisco,
+    MiniLixeira,
+    MiniSol,
+    MiniBluetooth,
+    MiniFoto,
 }
 struct Widget {
     kind: Kind,
@@ -92,7 +105,7 @@ struct Widget {
     back: HWND,
     glass: bool,
     on: bool,
-    /// casa na grade (rc: coluna da borda direita, contando da direita)
+    /// casa na grade (rc: coluna da borda direita, contando da direita). Nos minis os dois contam meias casas
     rc: i32,
     row: i32,
     s: ui::GpuSurface,
@@ -1245,7 +1258,7 @@ unsafe fn draw_widget(dc: &Dc, kind: Kind, w_: f32, h: f32, glass: bool) -> (boo
     if st.vidro_widgets && !st.dark && est == "transparente" {
         // vidro claro sobre papel de parede claro: uma sombra fixa mantém o conteúdo legível
         br.SetColor(&c(0.0, 0.0, 0.0, 0.16));
-        dc.FillRoundedRectangle(&rr(rf(0.0, 0.0, w_, h), widget_radius(), widget_radius()), &br);
+        dc.FillRoundedRectangle(&rr(rf(0.0, 0.0, w_, h), raio(kind), raio(kind)), &br);
     }
     match kind {
         Kind::World => paint_world(dc, &br, caps, w_, h, dark),
@@ -1258,11 +1271,11 @@ unsafe fn draw_widget(dc: &Dc, kind: Kind, w_: f32, h: f32, glass: bool) -> (boo
         _ => novos::desenha(dc, &br, caps, kind, w_, h, dark),
     }
     if liquid::on() {
-        liquid::rim(&dc.cast().unwrap(), rf(0.0, 0.0, w_, h), widget_radius(), dark, 0.9, 1.0, -1.0, -1.0); // Tahoe: contorno especular
+        liquid::rim(&dc.cast().unwrap(), rf(0.0, 0.0, w_, h), raio(kind), dark, 0.9, 1.0, -1.0, -1.0); // Tahoe: contorno especular
     } else if dark {
         // borda clarinha do vidro
         br.SetColor(&c(1.0, 1.0, 1.0, 0.10));
-        dc.DrawRoundedRectangle(&rr(rf(0.5, 0.5, w_ - 0.5, h - 0.5), widget_radius() - 0.5, widget_radius() - 0.5), &br, 1.0, None);
+        dc.DrawRoundedRectangle(&rr(rf(0.5, 0.5, w_ - 0.5, h - 0.5), raio(kind) - 0.5, raio(kind) - 0.5), &br, 1.0, None);
     }
     let mut tint = if dark {
         c(0.10, 0.10, 0.11, 0.38)
@@ -1299,7 +1312,7 @@ fn paint(i: usize) {
     let (_, tint) = unsafe { draw_widget(&dc, kind, ww_, hh_, glass) };
     ui::gpu_end(&mut s().w[i].s);
     if glass {
-        backdrop::set(back, wpx as f32, hpx as f32, widget_radius() * sc, tint);
+        backdrop::set(back, wpx as f32, hpx as f32, raio(kind) * sc, tint);
     }
 }
 fn paint_all() {
@@ -1411,26 +1424,46 @@ fn passo_x(g: &Grid) -> f32 {
     }
 }
 fn max_rc(g: &Grid, w: &Widget) -> i32 {
+    if novos::mini(w.kind) {
+        return colunas(g) * 2 - 1;
+    }
     0.max(colunas(g) - cols(w))
 }
 fn max_row(g: &Grid, w: &Widget) -> i32 {
+    if novos::mini(w.kind) {
+        return 0.max(((g.bottom - g.top - 2.0 * MARGIN - SMALL) / PITCH).floor() as i32) * 2 + 1;
+    }
     0.max(((g.bottom - g.top - 2.0 * MARGIN - w.h) / PITCH).floor() as i32)
 }
 /// rc: casa da borda direita do widget, contando da direita
 fn cell_px(g: &Grid, w: &Widget, rc: i32, row: i32) -> POINT {
-    let x = g.right - MARGIN - w.w - rc as f32 * passo_x(g);
-    let y = g.top + MARGIN + row as f32 * PITCH;
+    let (mut x, mut y) = (g.right - MARGIN - w.w, g.top + MARGIN);
+    if novos::mini(w.kind) {
+        // a casa e, dentro dela, uma das quatro partes
+        x -= (rc / 2) as f32 * passo_x(g) + (rc % 2) as f32 * PASSO_MINI;
+        y += (row / 2) as f32 * PITCH + (row % 2) as f32 * PASSO_MINI;
+    } else {
+        x -= rc as f32 * passo_x(g);
+        y += row as f32 * PITCH;
+    }
     POINT { x: (x * g.sc).round() as i32, y: (y * g.sc).round() as i32 }
+}
+/// as meias casas que o widget ocupa: (coluna, última coluna, linha, última linha)
+fn meias(w: &Widget, rc: i32, row: i32) -> (i32, i32, i32, i32) {
+    if novos::mini(w.kind) {
+        (rc, rc, row, row)
+    } else {
+        (rc * 2, (rc + cols(w)) * 2 - 1, row * 2, (row + rows(w)) * 2 - 1)
+    }
 }
 fn overlaps(i: usize, rc: i32, row: i32) -> bool {
     let st = s();
-    let w = &st.w[i];
-    let (a0, a1, r0, r1) = (rc, rc + cols(w) - 1, row, row + rows(w) - 1);
+    let (a0, a1, r0, r1) = meias(&st.w[i], rc, row);
     st.w.iter().enumerate().any(|(j, o)| {
         if j == i || !o.on || o.rc < 0 {
             return false;
         }
-        let (b0, b1, s0, s1) = (o.rc, o.rc + cols(o) - 1, o.row, o.row + rows(o) - 1);
+        let (b0, b1, s0, s1) = meias(o, o.rc, o.row);
         a0 <= b1 && b0 <= a1 && r0 <= s1 && s0 <= r1
     })
 }
@@ -1507,7 +1540,7 @@ fn paint_ghost(i: usize) {
     unsafe {
         rt.Clear(Some(&c(0.0, 0.0, 0.0, 0.0)));
         if let Ok(br) = rt.CreateSolidColorBrush(&c(1.0, 1.0, 1.0, if st.dark { 0.10 } else { 0.22 }), None) {
-            let r = rr(rf(1.0, 1.0, ww_ - 1.0, hh_ - 1.0), widget_radius() - 1.0, widget_radius() - 1.0);
+            let r = rr(rf(1.0, 1.0, ww_ - 1.0, hh_ - 1.0), raio(st.w[i].kind) - 1.0, raio(st.w[i].kind) - 1.0);
             rt.FillRoundedRectangle(&r, &br);
             br.SetColor(&c(1.0, 1.0, 1.0, if st.dark { 0.30 } else { 0.55 }));
             rt.DrawRoundedRectangle(&r, &br, 1.5, None);
@@ -1570,7 +1603,9 @@ fn position(i: usize, reset: bool, animate_: bool) {
     let g = grid_now(st.w[i].wnd);
     // PR #291: um widget largo ocupa duas colunas reais, incluindo o espaço extra de passo_x; assim as bordas dele
     // continuam alinhadas às de dois widgets pequenos na mesma grade
-    st.w[i].w = largura(&g, cols(&st.w[i]));
+    if !novos::mini(st.w[i].kind) {
+        st.w[i].w = largura(&g, cols(&st.w[i]));
+    }
     let saved = if reset { String::new() } else { shell::setting(&format!("widget.{}", st.w[i].id), "") };
     st.w[i].rc = -1;
     let (mut rc, mut row) = if let Some(x) = saved.strip_prefix("g:").and_then(parse2) {
@@ -1658,6 +1693,9 @@ fn tamanho_padrao(k: Kind) -> char {
 }
 fn aplica_tamanho(i: usize, mut t: char) {
     let w = &mut s().w[i];
+    if novos::mini(w.kind) {
+        return; // um tamanho só
+    }
     if !tem_tamanho(w.kind, t) {
         t = tamanho_padrao(w.kind);
     }
@@ -1707,7 +1745,7 @@ fn mouse_no(i: usize) -> (f32, f32) {
 /// o ponteiro do mouse está num canto do widget?
 fn canto_do_mouse(i: usize) -> Option<(bool, bool)> {
     let (wd, (x, y)) = (&s().w[i], mouse_no(i));
-    canto_em(wd.w, wd.h, x, y)
+    canto_em(wd.w, wd.h, x, y).filter(|_| !novos::mini(wd.kind))
 }
 /// puxado por um canto: passa pelos tamanhos do menu. Sem espaço ali, a casa livre mais perto; sem nenhuma, não muda
 fn puxa_canto(i: usize, c_: &Canto, dx: i32, dy: i32) {
@@ -1744,7 +1782,7 @@ fn of(h: HWND) -> Option<usize> {
 }
 fn click(i: usize) {
     let target: String = match s().w[i].kind {
-        Kind::Weather | Kind::Sun => {
+        Kind::Weather | Kind::Sun | Kind::MiniSol => {
             // como no Mac: o widget abre o app Tempo
             let app = format!("{}\\{}", shell::dir(), comum::nomes::EXE_WEATHER);
             if std::path::Path::new(&app).exists() {
@@ -1790,12 +1828,14 @@ const ID_WIDGET: i32 = 1000;
 /// os itens do menu e o valor de cada cidade; wd nulo: "Editar Widgets…" da mesa (só ligar/desligar e organizar)
 fn itens_menu(wd: Option<usize>) -> (Vec<ctxmenu::Item>, Vec<String>) {
     let st = s();
-    let mut items: Vec<ctxmenu::Item> = st.w.iter().enumerate().map(|(i, w)| ctxmenu::Item { label: tr(w.name), id: ID_WIDGET + i as i32, checked: w.on, ..Default::default() }).collect();
+    let liga = |mini: bool| st.w.iter().enumerate().filter(move |(_, w)| novos::mini(w.kind) == mini).map(|(i, w)| ctxmenu::Item { label: tr(w.name), id: ID_WIDGET + i as i32, checked: w.on, ..Default::default() }).collect::<Vec<_>>();
+    let mut items = liga(false);
+    items.push(ctxmenu::Item { label: tr("Mini Widgets"), sub: liga(true), ..Default::default() });
     items.push(ctxmenu::Item::sep());
     let mut cidades_menu: Vec<String> = Vec::new();
     // Tempo e Nascer do Sol: o local é o "Meu Local" do app Tempo; daqui abre o Tempo já na busca
     if let Some(i) = wd {
-        if st.w[i].kind == Kind::Weather || st.w[i].kind == Kind::Sun {
+        if matches!(st.w[i].kind, Kind::Weather | Kind::Sun | Kind::MiniSol) {
             items.push(ctxmenu::Item::new(tr("Editar Local…"), 3));
         }
         if st.w[i].kind == Kind::World {
@@ -1811,7 +1851,7 @@ fn itens_menu(wd: Option<usize>) -> (Vec<ctxmenu::Item>, Vec<String>) {
         }
         items.extend(novos::menu_itens(st.w[i].kind));
         for (k, (nome, t)) in [("Pequeno", 'p'), ("Médio", 'm'), ("Grande", 'g')].iter().enumerate() {
-            if !tem_tamanho(st.w[i].kind, *t) {
+            if novos::mini(st.w[i].kind) || !tem_tamanho(st.w[i].kind, *t) {
                 continue;
             }
             items.push(ctxmenu::Item { label: tr(nome), id: 20 + k as i32, checked: tamanho_de(&st.w[i]) == *t, ..Default::default() });
@@ -2086,7 +2126,7 @@ unsafe extern "system" fn timer_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
         }
         WM_WX_READY => {
             for i in 0..st.w.len() {
-                if st.w[i].kind == Kind::Weather || st.w[i].kind == Kind::Sun {
+                if matches!(st.w[i].kind, Kind::Weather | Kind::Sun | Kind::MiniSol) {
                     paint(i);
                 }
             }
@@ -2347,7 +2387,7 @@ pub fn foto(tela_w: f32, tela_h: f32, barra_h: f32, dock_h: f32, todos: bool) {
             let vidro = (est == "transparente" || est == "tingido") && !backdrop::current().reduce;
             let veu = if st.dark || vidro { c(0.12, 0.12, 0.13, 0.55) } else if vidro_claro(kind) { c(0.96, 0.95, 1.0, 0.55) } else { c(1.0, 1.0, 1.0, 0.0) };
             if let Ok(br) = dc.CreateSolidColorBrush(&veu, None) {
-                dc.FillRoundedRectangle(&rr(rf(0.0, 0.0, ww_, hh_), widget_radius(), widget_radius()), &br);
+                dc.FillRoundedRectangle(&rr(rf(0.0, 0.0, ww_, hh_), raio(kind), raio(kind)), &br);
             }
             draw_widget(&dc, kind, ww_, hh_, true);
         }
@@ -2390,6 +2430,60 @@ mod testes {
         assert_eq!(casa_do_canto(&c_(true, false), 'p'), (1, 3));
         assert_eq!(casa_do_canto(&c_(false, true), 'g'), (1, 2));
         assert_eq!(casa_do_canto(&c_(true, true), 'm'), (1, 3));
+    }
+    /// a grade e o menu usam o estado global: um teste só
+    #[test]
+    fn minis_na_grade_e_numeros_do_menu() {
+        let st = s();
+        st.w = lista();
+        st.foto_k = 1.0;
+        st.foto_work = RECT { left: 0, top: 25, right: 1280, bottom: 720 };
+        let g = grid_now(HWND::default());
+        for w in st.w.iter_mut() {
+            w.on = false;
+        }
+        let em = |k: Kind| s().w.iter().position(|w| w.kind == k).unwrap();
+        let poe = |i: usize, rc: i32, row: i32| (s().w[i].on, s().w[i].rc, s().w[i].row) = (true, rc, row);
+        // quatro minis na casa (1, 1): nenhum por cima do outro, dentro do lugar de um pequeno
+        let peq = em(Kind::Apps);
+        let casa = cell_px(&g, &st.w[peq], 1, 1);
+        for (n, k) in [Kind::MiniData, Kind::MiniDisco, Kind::MiniLixeira, Kind::MiniSol].into_iter().enumerate() {
+            let (i, rc, row) = (em(k), 2 + n as i32 % 2, 2 + n as i32 / 2);
+            assert!(!overlaps(i, rc, row));
+            poe(i, rc, row);
+            let p = cell_px(&g, &st.w[i], rc, row);
+            assert!(p.x >= casa.x - 1 && p.y >= casa.y - 1 && p.x + MINI as i32 <= casa.x + SMALL as i32 + 1 && p.y + MINI as i32 <= casa.y + SMALL as i32 + 1);
+        }
+        assert!((2..4).all(|rc| (2..4).all(|row| overlaps(em(Kind::MiniFoto), rc, row))));
+        // a casa está cheia para o pequeno e para o grande que passa por ela; as do lado, livres
+        assert!(overlaps(peq, 1, 1) && overlaps(em(Kind::Noticias), 0, 0));
+        assert!(!overlaps(peq, 0, 1) && !overlaps(peq, 1, 0));
+        // o quinto mini vai para a casa livre mais perto, e tudo cabe na tela
+        let mf = em(Kind::MiniFoto);
+        let (rc, row) = nearest(&g, mf, casa);
+        assert!(!overlaps(mf, rc, row));
+        let p = cell_px(&g, &st.w[mf], max_rc(&g, &st.w[mf]), max_row(&g, &st.w[mf]));
+        assert!(p.x >= 0 && p.y + MINI as i32 <= 720);
+        // um pequeno ocupa as quatro partes
+        poe(peq, 0, 0);
+        assert!((0..2).all(|rc| (0..2).all(|row| overlaps(mf, rc, row))));
+        // nenhum número do menu se repete, em nenhum widget
+        fn ids(v: &[ctxmenu::Item], o: &mut Vec<i32>) {
+            for i in v {
+                if i.sub.is_empty() && !i.separator {
+                    o.push(i.id);
+                }
+                ids(&i.sub, o);
+            }
+        }
+        for wd in std::iter::once(None).chain((0..st.w.len()).map(Some)) {
+            let mut v = Vec::new();
+            ids(&itens_menu(wd).0, &mut v);
+            let n = v.len();
+            v.sort();
+            v.dedup();
+            assert!(v.len() == n && v[0] > 0);
+        }
     }
     #[test]
     fn botoes_do_tocando_agora() {

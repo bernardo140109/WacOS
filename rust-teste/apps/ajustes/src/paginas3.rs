@@ -173,6 +173,14 @@ pub fn personalizar_mesa() -> Page {
         flag("Notícias", "widget.noticias.on", "0", ""),
         flag("Foto", "widget.foto.on", "0", ""),
     ], "Widgets na Mesa", ""));
+    p.groups.push(g(vec![
+        flag("Data", "widget.mini_data.on", "0", ""),
+        flag("Disco", "widget.mini_disco.on", "0", ""),
+        flag("Lixeira", "widget.mini_lixeira.on", "0", ""),
+        flag("Sol", "widget.mini_sol.on", "0", ""),
+        flag("Bluetooth", "widget.mini_bluetooth.on", "0", ""),
+        flag("Foto", "widget.mini_foto.on", "0", ""),
+    ], "Mini Widgets", ""));
     p.groups.push(plain(buttons(vec![("Restaurar o Padrão", f0(|| {
         for k in ["mesa_icone_tamanho", "mesa_espaco", "mesa_texto"] {
             set_setting(k, "");

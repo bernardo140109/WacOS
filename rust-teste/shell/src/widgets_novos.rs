@@ -1,5 +1,6 @@
-//! Os widgets novos da mesa (Sistema, Bateria, Lembretes, Hoje, Apps, Timers, Controles, Notícias e Foto): o desenho, os
-//! dados e os cliques. A grade, as janelas e o menu ficam em widgets.rs. Todos nascem desligados, e desligado nenhum lê
+//! Os widgets novos da mesa (Sistema, Bateria, Lembretes, Hoje, Apps, Timers, Controles, Notícias e Foto) e os minis
+//! (Data, Disco, Lixeira, Sol, Bluetooth e Foto; quatro cabem na casa de um pequeno): o desenho, os dados e os cliques.
+//! A grade, as janelas e o menu ficam em widgets.rs. Todos nascem desligados, e desligado nenhum lê
 //! nada: um relógio de 2 s (T_NOVOS) só existe com algum deles ligado, e o que custa só é lido com o widget à mostra.
 //! Disco, Lixeira, fotos, ícones e notícias são lidos numa thread; o resultado volta por shell::na_interface.
 //! Só o de Notícias usa a internet (o RSS da fonte escolhida, a cada 30 min).
@@ -114,7 +115,16 @@ pub fn lista() -> Vec<Widget> {
         Widget::new(Kind::Controles, "controles", "Controles", SMALL, SMALL),
         Widget::new(Kind::Noticias, "noticias", "Notícias", MEDIUM, LARGE),
         Widget::new(Kind::Foto, "foto", "Foto", SMALL, SMALL),
+        Widget::new(Kind::MiniData, "mini_data", "Data", MINI, MINI),
+        Widget::new(Kind::MiniDisco, "mini_disco", "Disco", MINI, MINI),
+        Widget::new(Kind::MiniLixeira, "mini_lixeira", "Lixeira", MINI, MINI),
+        Widget::new(Kind::MiniSol, "mini_sol", "Sol", MINI, MINI),
+        Widget::new(Kind::MiniBluetooth, "mini_bluetooth", "Bluetooth", MINI, MINI),
+        Widget::new(Kind::MiniFoto, "mini_foto", "Foto", MINI, MINI),
     ]
+}
+pub fn mini(k: Kind) -> bool {
+    matches!(k, Kind::MiniData | Kind::MiniDisco | Kind::MiniLixeira | Kind::MiniSol | Kind::MiniBluetooth | Kind::MiniFoto)
 }
 pub fn novo(k: Kind) -> bool {
     !matches!(k, Kind::World | Kind::Weather | Kind::Clock | Kind::Calendar | Kind::Sun | Kind::Digital | Kind::Music)
@@ -131,7 +141,7 @@ pub fn tamanho_padrao(k: Kind) -> char {
 }
 /// no modo claro: vidro (como o relógio), ou o cartão branco do Mac
 pub fn de_vidro(k: Kind) -> bool {
-    matches!(k, Kind::Apps | Kind::Timers | Kind::Controles)
+    matches!(k, Kind::Apps | Kind::Timers | Kind::Controles | Kind::MiniBluetooth)
 }
 pub fn casa_padrao(k: Kind) -> (i32, i32) {
     match k {
@@ -143,7 +153,14 @@ pub fn casa_padrao(k: Kind) -> (i32, i32) {
         Kind::Timers => (5, 1),
         Kind::Controles => (5, 2),
         Kind::Noticias => (6, 0),
-        _ => (6, 2), // a Foto
+        Kind::Foto => (6, 2),
+        // os minis contam meias casas: os quatro primeiros juntos, os outros dois na casa de baixo
+        Kind::MiniData => (9, 2),
+        Kind::MiniDisco => (8, 2),
+        Kind::MiniLixeira => (9, 3),
+        Kind::MiniSol => (8, 3),
+        Kind::MiniBluetooth => (9, 4),
+        _ => (8, 4),
     }
 }
 
@@ -404,12 +421,16 @@ pub fn passo() {
         return;
     }
     let dd = d();
-    if quer(Kind::Sistema, dd.cpu0.1 == 0) {
+    let sistema = quer(Kind::Sistema, dd.cpu0.1 == 0);
+    if (sistema || quer(Kind::MiniDisco, dd.disco_em == 0)) && passou(dd.disco_em, 60000) {
+        le_disco();
+    }
+    if sistema {
         le_uso();
-        if passou(dd.disco_em, 60000) {
-            le_disco();
-        }
         pinta(Kind::Sistema);
+    }
+    if passou(dd.lix_em, 30000) && quer(Kind::MiniLixeira, dd.lix_em == 0) {
+        le_lixeira();
     }
     if quer(Kind::Bateria, dd.bt_em == 0) {
         if passou(dd.bt_em, 5 * 60000) {
@@ -449,6 +470,8 @@ pub fn passo() {
     if quer(Kind::Controles, !dd.radio_pedido) {
         som_mudou();
         le_radio();
+    } else if quer(Kind::MiniBluetooth, !dd.radio_pedido) {
+        le_radio();
     }
     if ligado(Kind::Noticias) && (unsafe { GetTickCount64() } >= dd.not_prox || dd.not_fonte != fonte().0) {
         busca_noticias();
@@ -456,6 +479,27 @@ pub fn passo() {
     if quer(Kind::Foto, dd.fotos[0].chave.is_empty()) {
         le_foto(0, false);
     }
+    if quer(Kind::MiniFoto, dd.fotos[1].chave.is_empty()) {
+        le_foto(1, false);
+    }
+}
+fn le_lixeira() {
+    use comum::windows::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
+    d().lix_em = unsafe { GetTickCount64() };
+    // numa thread: o SHQueryRecycleBin chegou a segurar a interface 10 s (issue #32)
+    std::thread::spawn(|| unsafe {
+        let ci = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let mut q = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
+        let n = if SHQueryRecycleBinW(PCWSTR::null(), &mut q).is_ok() { q.i64NumItems } else { 0 };
+        if ci.is_ok() {
+            CoUninitialize();
+        }
+        shell::na_interface(Box::new(move || {
+            if std::mem::replace(&mut d().lixeira, n) != n {
+                pinta(Kind::MiniLixeira);
+            }
+        }));
+    });
 }
 fn le_uso() {
     let dd = d();
@@ -487,6 +531,7 @@ fn le_disco() {
                 if d().disco != (livre, total) {
                     d().disco = (livre, total);
                     pinta(Kind::Sistema);
+                    pinta(Kind::MiniDisco);
                 }
             }));
         }
@@ -529,6 +574,7 @@ fn le_radio() {
     if r != dd.radio {
         dd.radio = r;
         pinta(Kind::Controles);
+        pinta(Kind::MiniBluetooth);
     }
 }
 /// o volume mudou (aviso da barra de menus) ou chegou a hora de conferir; a leitura é numa thread
@@ -620,11 +666,12 @@ fn abre_app(k: usize) {
 }
 
 // ================= Foto
-fn id_foto(_slot: usize) -> &'static str {
-    "foto"
+/// 0: o widget Foto; 1: o mini
+fn id_foto(slot: usize) -> &'static str {
+    ["foto", "mini_foto"][slot]
 }
-fn kind_foto(_slot: usize) -> Kind {
-    Kind::Foto
+fn kind_foto(slot: usize) -> Kind {
+    [Kind::Foto, Kind::MiniFoto][slot]
 }
 fn e_imagem(p: &std::path::Path) -> bool {
     p.extension().is_some_and(|e| IMAGENS.split(';').any(|x| x[2..].eq_ignore_ascii_case(&e.to_string_lossy())))
@@ -653,7 +700,7 @@ fn le_foto(slot: usize, outra: bool) {
     f.lendo = true;
     f.chave = chave.clone();
     let atual = if nova { String::new() } else { f.caminho.clone() };
-    let lado = 1024;
+    let lado = [1024, 256][slot];
     std::thread::spawn(move || unsafe {
         let ci = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let mut achou = None;
@@ -785,7 +832,68 @@ pub unsafe fn desenha(dc: &Dc, br: &Br, caps: Option<&ID2D1StrokeStyle>, k: Kind
         Kind::Controles => controles(dc, br, w_, h, dark),
         Kind::Noticias => noticias(dc, br, w_, h, dark),
         Kind::Foto => foto_w(dc, br, 0, w_, h, dark),
-        _ => {}
+        Kind::MiniFoto => foto_w(dc, br, 1, w_, h, dark),
+        _ => desenha_mini(dc, br, caps, k, w_, h, dark),
+    }
+}
+unsafe fn desenha_mini(dc: &Dc, br: &Br, caps: Option<&ID2D1StrokeStyle>, k: Kind, w_: f32, h: f32, dark: bool) {
+    let dd = d();
+    let (ink, sub, trilho) = tintas(dark);
+    let cx = w_ / 2.0;
+    match k {
+        Kind::MiniData => {
+            let t = GetLocalTime();
+            let dia = idioma::cap(weekday_short(t.wDayOfWeek as i32).trim_end_matches('.'));
+            txt(dc, br, &dia, 12.0, DWRITE_FONT_WEIGHT_BOLD, MEIO, rf(0.0, 10.0, w_, 26.0), vermelho(dark), false);
+            txt(dc, br, &t.wDay.to_string(), 36.0, MEDIA, MEIO, rf(0.0, 25.0, w_, 71.0), ink, true);
+        }
+        Kind::MiniDisco => {
+            anel(dc, br, caps, cx, h / 2.0, 29.0, 6.0, disco_uso(), ORANGE, trilho);
+            let livre = gigas(dd.disco.0);
+            let (n, un) = livre.split_once(' ').unwrap_or((&livre, ""));
+            txt(dc, br, n, 15.0, FORTE, MEIO, rf(0.0, 27.0, w_, 46.0), ink, true);
+            txt(dc, br, un, 9.5, FORTE, MEIO, rf(0.0, 43.0, w_, 56.0), sub, false);
+        }
+        Kind::MiniLixeira => {
+            let cheia = dd.lixeira > 0;
+            simb(dc, br, "trash", 0xE74D, cx, if cheia { 32.0 } else { h / 2.0 }, 15.0, if cheia { ink } else { sub });
+            if cheia {
+                txt(dc, br, &dd.lixeira.to_string(), 13.0, FORTE, MEIO, rf(0.0, 51.0, w_, 69.0), sub, false);
+            }
+        }
+        Kind::MiniSol => {
+            // o próximo: nascer ou pôr do sol
+            let wx = wx();
+            if !dark {
+                ceu(dc, w_, h, raio(k), !wx.ok || wx.day);
+            }
+            let agora = unix_now();
+            let prox = [(wx.sunrise[0], true), (wx.sunset[0], false), (wx.sunrise[1], true)].into_iter().find(|x| wx.ok && x.0 > agora);
+            let nasce = prox.map_or(true, |x| x.1);
+            let y = 34.0;
+            // meio sol no horizonte, com a seta para cima ou para baixo
+            dc.PushAxisAlignedClip(&rf(0.0, 0.0, w_, y), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            sun(dc, br, caps, cx, y, 40.0, if dark { ORANGE } else { WHITE });
+            dc.PopAxisAlignedClip();
+            br.SetColor(&c(1.0, 1.0, 1.0, 0.9));
+            dc.DrawLine(pt(cx - 22.0, y + 3.0), pt(cx + 22.0, y + 3.0), br, 2.0, caps);
+            let (a, b) = if nasce { (y + 8.0, y + 12.0) } else { (y + 12.0, y + 8.0) };
+            dc.DrawLine(pt(cx, a), pt(cx - 5.0, b), br, 2.0, caps);
+            dc.DrawLine(pt(cx, a), pt(cx + 5.0, b), br, 2.0, caps);
+            txt(dc, br, &prox.map_or("--:--".into(), |x| hour_min(x.0, wx.utc_offset)), 15.0, FORTE, MEIO, rf(0.0, 51.0, w_, 71.0), WHITE, true);
+        }
+        _ => {
+            let on = dd.radio == 1;
+            br.SetColor(&if on { AZUL } else { trilho });
+            dc.FillEllipse(&ell(pt(cx, h / 2.0), 27.0, 27.0), br);
+            simb(dc, br, "proprio.bluetooth", 0xE702, cx, h / 2.0, 16.0, if on { WHITE } else if dd.radio < 0 { sub } else { ink });
+        }
+    }
+}
+unsafe fn ceu(dc: &Dc, w_: f32, h: f32, rad: f32, dia: bool) {
+    let (a, b) = if dia { (c(0.16, 0.45, 0.82, 1.0), c(0.48, 0.74, 0.95, 1.0)) } else { (c(0.04, 0.06, 0.18, 1.0), c(0.17, 0.22, 0.42, 1.0)) };
+    if let Some(g) = gradient(dc, 0.0, h, a, b) {
+        dc.FillRoundedRectangle(&rr(rf(0.0, 0.0, w_, h), rad, rad), &g);
     }
 }
 fn disco_uso() -> f32 {
@@ -1200,6 +1308,10 @@ unsafe fn foto_w(dc: &Dc, br: &Br, slot: usize, w_: f32, h: f32, dark: bool) {
         return;
     }
     let (_, sub, _) = tintas(dark);
+    if mini(k) {
+        simb(dc, br, "photo.on.rectangle", 0xE91B, w_ / 2.0, h / 2.0, 15.0, sub);
+        return;
+    }
     simb(dc, br, "photo.on.rectangle", 0xE91B, w_ / 2.0, h / 2.0 - 12.0, 20.0, sub);
     bloco_meio(dc, br, &tr("Escolher Foto…"), rf(8.0, h / 2.0 + 16.0, w_ - 8.0, h / 2.0 + 52.0), sub);
 }
@@ -1252,6 +1364,11 @@ pub fn clique(k: Kind, w_: f32, h: f32, x: f32, y: f32) {
             }
         }
         Kind::Foto => abre_foto(0),
+        Kind::MiniFoto => abre_foto(1),
+        Kind::MiniData => abre_nosso(comum::nomes::EXE_CALENDAR),
+        Kind::MiniDisco => shell::abrir_finder(""),
+        Kind::MiniLixeira => shell::abrir_finder("shell:RecycleBinFolder"), // só abre, nunca esvazia
+        Kind::MiniBluetooth => bluetooth(),
         _ => {}
     }
 }
@@ -1328,8 +1445,8 @@ pub fn menu_itens(k: Kind) -> Vec<ctxmenu::Item> {
             sub.push(it(tr("Usar Endereço RSS Copiado"), ID_FONTE_COPIADA, false));
             vec![ctxmenu::Item { label: tr("Fonte das Notícias"), sub, ..Default::default() }]
         }
-        Kind::Foto => {
-            let slot = 0;
+        Kind::Foto | Kind::MiniFoto => {
+            let slot = (k == Kind::MiniFoto) as usize;
             let id = id_foto(slot);
             let tem = !shell::setting(&format!("widget.{id}.arquivo"), "").is_empty();
             let pasta = shell::setting(&format!("widget.{id}.pasta"), "0") == "1";
@@ -1390,8 +1507,8 @@ pub fn menu_escolhe(k: Kind, id: i32, apps_menu: &[(String, String)]) -> bool {
                 pinta(k);
             }
         }
-        (Kind::Foto, _) if (ID_FOTO..ID_FOTO + 3).contains(&id) => {
-            let slot = 0;
+        (Kind::Foto | Kind::MiniFoto, _) if (ID_FOTO..ID_FOTO + 3).contains(&id) => {
+            let slot = (k == Kind::MiniFoto) as usize;
             match id - ID_FOTO {
                 0 => escolhe_foto(slot),
                 1 => {
