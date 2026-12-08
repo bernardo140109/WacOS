@@ -1649,6 +1649,11 @@ static FS_JANELA: AtomicIsize = AtomicIsize::new(0);
 pub fn tela_cheia() -> bool {
     FS_JANELA.load(Ordering::Relaxed) != 0
 }
+/// a janela em tela cheia no monitor `mon`, conferida de novo (a Ilha pergunta também fora dos eventos de janela)
+pub fn janela_cheia(mon: HMONITOR) -> Option<HWND> {
+    let h = HWND(FS_JANELA.load(Ordering::Relaxed) as *mut _);
+    (!h.0.is_null() && unsafe { IsWindow(h).as_bool() && MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) == mon } && is_fullscreen(h)).then_some(h)
+}
 fn check_fullscreen() {
     static VISTO: AtomicIsize = AtomicIsize::new(0);
     unsafe {

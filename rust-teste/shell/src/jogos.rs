@@ -1,6 +1,9 @@
 //! comum\jogos.h: quem é jogo (launcher, anti-cheat, motor) e quem é Chromium/Electron. Na dúvida, é jogo.
 #![allow(dead_code)]
 
+use comum::windows::Win32::Foundation::HWND;
+use comum::windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
+use comum::windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 use std::path::Path;
 
 fn existe(f: &str) -> bool {
@@ -41,6 +44,18 @@ pub fn classe_barra_propria(cls: &str) -> bool {
     // sem o Windows Terminal (CASCADIA_HOSTING_WINDOW_CLASS, 07/12/2026, o usuário preferiu): fica com a barra e os botões
     // do Windows; as abas na barra brigavam com os semáforos e a ilha XAML não aceita cliques repassados
     matches!(cls, "WinUIDesktopWin32WindowClass" | "Notepad" | "OpusApp" | "XLMAIN" | "PPTFrameClass" | "MozillaWindowClass")
+}
+/// a janela em tela cheia é de um jogo (ou o Windows está em Direct3D exclusivo)? Na dúvida, sim: a barra de menus e a
+/// Ilha não põem nada por cima, porque isso pode tirar o jogo da tela cheia
+pub fn janela_de_jogo(h: HWND) -> bool {
+    let d3d = unsafe { SHQueryUserNotificationState() }.map(|q| q == QUNS_RUNNING_D3D_FULL_SCREEN).unwrap_or(false);
+    if d3d || h.0.is_null() || classe_de_jogo(&crate::shell::class_name(h)) {
+        return true;
+    }
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    let path = crate::apps::exe_of_pid(pid);
+    path.is_empty() || programa_de_jogo(&path)
 }
 pub fn classe_de_jogo(cls: &str) -> bool {
     const C: &[&str] = &["UnrealWindow", "UnityWndClass", "SDL_app", "GLFW30", "Valve001", "CryENGINE", "RiotWindowClass", "LWJGL", "SFML_Window", "OgreD3D11Wnd", "TankWindowClass", "Godot_Engine", "GodotWindow", "raylib", "GameMaker", "YYGameMakerYY", "OsuWindow", "Respawn001", "Tarkov"];
