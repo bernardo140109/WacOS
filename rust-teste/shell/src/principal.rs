@@ -1533,6 +1533,7 @@ unsafe extern "system" fn warm_panels(_: HWND, _: u32, id: usize, _: u32) {
     let _ = KillTimer(None, id);
     missioncontrol::warm();
     launchpad::warm();
+    spotlight::warm();
 }
 /// pré-carga: os .exe dos outros apps vão para o cache de arquivos do Windows (o primeiro clique abre rápido)
 fn preload_apps() {

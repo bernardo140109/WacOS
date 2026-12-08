@@ -1149,7 +1149,7 @@ unsafe fn draw_stack(rt: &ID2D1RenderTarget, ir: RectF) -> bool {
     true
 }
 /// o ícone já é um quadrado arredondado cheio (formato dos ícones do Mac)?
-fn is_tile_shaped(w: u32, h: u32, px: &[u8]) -> bool {
+pub fn is_tile_shaped(w: u32, h: u32, px: &[u8]) -> bool {
     if w == 0 || h == 0 || px.len() < (w * h * 4) as usize {
         return true;
     }
@@ -1181,7 +1181,7 @@ fn is_tile_shaped(w: u32, h: u32, px: &[u8]) -> bool {
 /// ícone quadrado cheio de cantos vivos (Buzz, Affinity, capas de jogos): passava como "já no formato" e aparecia como
 /// um quadrado reto no meio dos ícones arredondados (PR #262). Os cantos opacos da caixa do desenho denunciam; aí recorta
 /// pelo mesmo quadrado arredondado do jail (raio 22,5%), com a borda suavizada.
-fn arredonda_cantos(w: u32, h: u32, px: &mut [u8]) {
+pub fn arredonda_cantos(w: u32, h: u32, px: &mut [u8]) {
     let (w, h) = (w as i32, h as i32);
     let a = |px: &[u8], x: i32, y: i32| px[((y * w + x) * 4 + 3) as usize];
     let (mut x0, mut y0, mut x1, mut y1) = (w, h, -1, -1);
@@ -1231,7 +1231,25 @@ pub fn cela(w: u32, h: u32, px: &mut Vec<u8>) {
     }
     *px = jail(w, h, px, ui::icon_style() == "escuro");
 }
-fn jail(w: u32, h: u32, src: &[u8], dark: bool) -> Vec<u8> {
+/// o quadrado cinza com n px de lado e o ícone no meio, levado ao tamanho certo uma vez só e colado em pixel inteiro
+pub fn cela_em(n: u32, img: ui::Img, dark: bool) -> ui::Img {
+    let mut d = (n as f32 * 0.70).round() as u32;
+    d -= (n - d) % 2; // margens iguais dos dois lados
+    let i = if img.w.max(img.h) == d { img } else { ui::reduz(img, d) };
+    let mut px = fundo_da_cela(n, n, dark);
+    let (ox, oy) = ((n - i.w.min(n)) / 2, (n - i.h.min(n)) / 2);
+    for y in 0..i.h.min(n) {
+        for x in 0..i.w.min(n) {
+            let (p, o) = (((y * i.w + x) * 4) as usize, (((y + oy) * n + x + ox) * 4) as usize);
+            let resto = 255 - i.px[p + 3] as u32;
+            for c in 0..4 {
+                px[o + c] = (i.px[p + c] as u32 + (px[o + c] as u32 * resto + 127) / 255).min(255) as u8;
+            }
+        }
+    }
+    ui::Img { w: n, h: n, px }
+}
+fn fundo_da_cela(w: u32, h: u32, dark: bool) -> Vec<u8> {
     let mut out = vec![0u8; (w * h * 4) as usize];
     let (ww, hh) = (w as f32, h as f32);
     let r = ww * 0.225;
@@ -1255,6 +1273,11 @@ fn jail(w: u32, h: u32, src: &[u8], dark: bool) -> Vec<u8> {
             out[o + 3] = (255.0 * cov).round() as u8;
         }
     }
+    out
+}
+fn jail(w: u32, h: u32, src: &[u8], dark: bool) -> Vec<u8> {
+    let mut out = fundo_da_cela(w, h, dark);
+    let (ww, hh) = (w as f32, h as f32);
     let s = 0.70f32;
     let (ox, oy) = (ww * (1.0 - s) / 2.0, hh * (1.0 - s) / 2.0);
     for y in 0..h {

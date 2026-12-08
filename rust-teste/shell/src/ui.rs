@@ -1328,6 +1328,10 @@ fn glass_icon(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f32, tb:
 }
 /// Escuro: o fundo claro do ícone vira grafite; Transparente e Tingido: o ícone vira vidro (glass_icon)
 pub fn style_icon(w: u32, h: u32, px: &mut [u8], style: &str) {
+    style_icon_com(w, h, px, style, dark());
+}
+/// o mesmo, com o claro/escuro já lido (a grade de Apps chama de uma thread)
+pub fn style_icon_com(w: u32, h: u32, px: &mut [u8], style: &str, dk: bool) {
     if style == "padrao" || style.is_empty() || px.len() < (w * h * 4) as usize {
         return;
     }
@@ -1338,7 +1342,6 @@ pub fn style_icon(w: u32, h: u32, px: &mut [u8], style: &str) {
         tg = ((c >> 8) & 255) as f32 / 255.0;
         tb = (c & 255) as f32 / 255.0;
     }
-    let dk = dark();
     if style == "transparente" || style == "tingido" {
         glass_icon(w, h, px, style == "tingido", tr, tg, tb, dk);
         return;
@@ -1616,7 +1619,7 @@ fn icone_do_atalho(lnk: &str) -> (Option<(String, i32)>, Option<String>) {
     }
 }
 /// só as letras e os números, em minúsculas ("Meu-Jogo" e "Meu Jogo" viram "meujogo")
-fn so_letras(s: &str) -> String {
+pub fn so_letras(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 /// os atalhos do menu Iniciar (do PC e do usuário) pelo nome, lidos uma vez
@@ -1686,9 +1689,47 @@ fn maior_quadro(arq: &str, idx: i32) -> Option<u32> {
         r
     }
 }
+/// O ícone grande de um item da pasta Aplicativos que só entrega um pequeno: o do programa por trás dele (fontes_do_icone
+/// não conhece os nomes dessa pasta). Só vale se for o mesmo desenho: um atalho de ícone próprio não vira o do programa
+pub fn icone_grande(alvo: &str, pequeno: &Img) -> Option<Img> {
+    let direto = alvo.as_bytes().get(1) == Some(&b':');
+    let prog = if direto {
+        alvo.to_string()
+    } else {
+        unsafe {
+            let n = wz(&format!("shell:AppsFolder\\{alvo}"));
+            let it: IShellItem2 = SHCreateItemFromParsingName(pc(&n), None).ok()?;
+            let t = it.GetString(&comum::windows::Win32::Storage::EnhancedStorage::PKEY_Link_TargetParsingPath).ok()?;
+            let r = from_w(t.as_wide());
+            comum::windows::Win32::System::Com::CoTaskMemFree(Some(t.0 as *const c_void));
+            r
+        }
+    };
+    maior_igual(fontes_do_icone(&prog), alvo, pequeno)
+}
+/// o primeiro ícone grande de `fontes` (arquivo, posição) que é o mesmo desenho do pequeno
+pub fn maior_igual(fontes: Vec<(String, i32)>, alvo: &str, pequeno: &Img) -> Option<Img> {
+    fontes.into_iter().find_map(|(arq, idx)| {
+        let mut g = icone_do_arquivo(&arq, idx)?;
+        trim_to_square(&mut g);
+        (g.w >= 128 && parecidos(pequeno, &g)).then(|| {
+            log!("ícone: {alvo} pequeno no Windows, tirado de {arq},{idx}");
+            g
+        })
+    })
+}
+/// o mesmo desenho em tamanhos diferentes? Compara os dois em 12 × 12 sobre um cinza médio
+pub fn parecidos(a: &Img, b: &Img) -> bool {
+    let mini = |i: &Img| {
+        let m = reduz(Img { w: i.w, h: i.h, px: i.px.clone() }, 12);
+        m.px.chunks_exact(4).flat_map(|p| [0, 1, 2].map(|c| p[c] as i32 + (255 - p[3] as i32) / 2)).collect::<Vec<_>>()
+    };
+    let (x, y) = (mini(a), mini(b));
+    x.len() == y.len() && x.iter().zip(&y).map(|(p, q)| (p - q).abs()).sum::<i32>() < 24 * x.len() as i32
+}
 /// o ícone tirado direto do arquivo (.ico, .exe, .dll) em 256 px, o maior quadro dele reduzido pelo próprio Windows;
 /// só vale se o desenho encher a imagem (um ícone que só existe pequeno fica com o pedido antigo)
-fn icone_do_arquivo(arq: &str, idx: i32) -> Option<Img> {
+pub fn icone_do_arquivo(arq: &str, idx: i32) -> Option<Img> {
     // um ícone que só existe em 48 o Windows amplia até 256 sem avisar: o cabeçalho diz o tamanho de verdade
     if maior_quadro(arq, idx).is_some_and(|m| m < 128) {
         return None;
@@ -1758,7 +1799,7 @@ unsafe fn bitmap_em_img(hb: HBITMAP) -> Option<Img> {
 }
 /// reduz a imagem (BGRA pré-multiplicado) para caber em lado × lado com o cúbico de alta qualidade do WIC, numa
 /// passada só; sem o WIC, fica como veio
-fn reduz(img: Img, lado: u32) -> Img {
+pub fn reduz(img: Img, lado: u32) -> Img {
     let k = lado as f64 / img.w.max(img.h) as f64;
     let (nw, nh) = (((img.w as f64 * k).round() as u32).max(1), ((img.h as f64 * k).round() as u32).max(1));
     let r = (|| unsafe {
@@ -1823,8 +1864,11 @@ fn logo_do_manifesto(man: &str, app_id: &str, dir: &str, px: i32) -> Option<Img>
     let mut opcoes: Vec<(i32, String)> = Vec::new();
     for e in std::fs::read_dir(&pasta).ok()?.flatten() {
         let f = e.file_name().to_string_lossy().to_lowercase();
-        let Some(resto) = f.strip_prefix(&format!("{base}.targetsize-")) else { continue };
-        let Some(n) = resto.strip_suffix("_altform-unplated.png") else { continue };
+        // as duas ordens valem no pacote: targetsize-256_altform-unplated e altform-unplated_targetsize-256 (o app de
+        // gráficos da Intel só tem o de 256 na segunda, e ficava com o de 24 px)
+        let Some(resto) = f.strip_prefix(&format!("{base}.")) else { continue };
+        let a = resto.strip_prefix("targetsize-").and_then(|r| r.strip_suffix("_altform-unplated.png"));
+        let Some(n) = a.or_else(|| resto.strip_prefix("altform-unplated_targetsize-").and_then(|r| r.strip_suffix(".png"))) else { continue };
         if let Ok(n) = n.parse::<i32>() {
             opcoes.push((n, e.path().to_string_lossy().to_string()));
         }
