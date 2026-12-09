@@ -8793,7 +8793,7 @@ fn janela_cheia() -> Option<HWND> {
 /// a saída pode ser animada? Só por cima de vídeo, navegador e afins. Jogo: uma janela "sempre no topo" por cima dele pode
 /// tirá-lo da tela cheia. Janela que já é "sempre no topo" (captura de tela): a Ilha sairia na foto
 fn sai_animada(j: HWND) -> bool {
-    !j.0.is_null() && unsafe { GetWindowLongW(j, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 == 0 && !crate::jogos::janela_de_jogo(j)
+    !j.0.is_null() && unsafe { GetWindowLongW(j, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 == 0 && !crate::janelas::janela_de_jogo(j)
 }
 /// `cheia`: a janela em tela cheia (nula: tela travada, Direct3D exclusivo ou apresentação)
 fn apply_full(cheia: Option<HWND>) {

@@ -3151,7 +3151,7 @@ pub fn set_fullscreen(on: bool, mon: HMONITOR, janela: HWND) {
     unsafe {
         if on && !mon.0.is_null() && !bloqueio::active() && shell::setting("barra_tela_cheia", "1") == "1" {
             // o app em tela cheia, mesmo com o foco em outro monitor (issue #126)
-            rev = !crate::jogos::janela_de_jogo(if janela.0.is_null() { GetForegroundWindow() } else { janela });
+            rev = !crate::janelas::janela_de_jogo(if janela.0.is_null() { GetForegroundWindow() } else { janela });
         }
         if on && (!s().fs_on || s().fs_mon != mon || rev != s().fs_revela) {
             s().revelada = false; // entrou em tela cheia: começa escondida

@@ -86,6 +86,19 @@ fn s() -> &'static mut S {
 
 /// jogos, launchers, anti-cheat e partes do próprio Windows: nunca recebem a DLL
 /// pedido de 02/12/2026: programas que o WacOS não toca em NADA (barra do Mac, sombra, gênio, encaixe, limites da tela).
+/// a janela em tela cheia é de um jogo (ou o Windows está em Direct3D exclusivo)? Na dúvida, sim: a barra de menus e a
+/// Ilha não põem nada por cima, porque isso pode tirar o jogo da tela cheia. Fica aqui e não no jogos.rs: a WacOSWindow.dll
+/// compila o jogos.rs e não tem o crate::shell nem o crate::apps
+pub fn janela_de_jogo(h: HWND) -> bool {
+    let d3d = unsafe { SHQueryUserNotificationState() }.map(|q| q == QUNS_RUNNING_D3D_FULL_SCREEN).unwrap_or(false);
+    if d3d || h.0.is_null() || jogos::classe_de_jogo(&crate::shell::class_name(h)) {
+        return true;
+    }
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    let path = crate::apps::exe_of_pid(pid);
+    path.is_empty() || jogos::programa_de_jogo(&path)
+}
 /// O Painel de Controle NVIDIA ficava com a lista da esquerda preta
 const FORA_DE_TUDO: &[&str] = &["nvcplui.exe", "nvidia app.exe"];
 pub fn fora_de_tudo(h: HWND) -> bool {
